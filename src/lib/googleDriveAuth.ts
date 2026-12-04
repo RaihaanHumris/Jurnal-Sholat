@@ -4,14 +4,11 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  type Auth,
   type User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
-
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
@@ -22,32 +19,82 @@ for (const scope of SCOPES) {
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let cachedFolderId: string | null = null;
+let authInstancePromise: Promise<Auth> | null = null;
+
+async function getFirebaseAuthInstance(): Promise<Auth> {
+  if (authInstancePromise) return authInstancePromise;
+
+  authInstancePromise = (async () => {
+    const res = await fetch('/api/auth-config', { cache: 'no-store' });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      config?: {
+        apiKey: string;
+        authDomain: string;
+        projectId: string;
+        appId?: string;
+        storageBucket?: string;
+        messagingSenderId?: string;
+      };
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !data.config) {
+      authInstancePromise = null;
+      throw new Error(
+        data.error ||
+          'Konfigurasi masuk Google belum tersedia di environment server.',
+      );
+    }
+    const app = getApps().length > 0 ? getApp() : initializeApp(data.config);
+    return getAuth(app);
+  })();
+
+  return authInstancePromise;
+}
 
 export function initDriveAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void,
 ): () => void {
-  return onAuthStateChanged(auth, (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        cachedFolderId = null;
+  let active = true;
+  let unsubscribeAuth: (() => void) | null = null;
+
+  void getFirebaseAuthInstance()
+    .then((auth) => {
+      if (!active) return;
+      unsubscribeAuth = onAuthStateChanged(auth, (user: User | null) => {
+        if (user) {
+          if (cachedAccessToken) {
+            onAuthSuccess?.(user, cachedAccessToken);
+          } else if (!isSigningIn) {
+            cachedAccessToken = null;
+            cachedFolderId = null;
+            onAuthFailure?.();
+          }
+        } else {
+          cachedAccessToken = null;
+          cachedFolderId = null;
+          onAuthFailure?.();
+        }
+      });
+    })
+    .catch(() => {
+      if (active) {
         onAuthFailure?.();
       }
-    } else {
-      cachedAccessToken = null;
-      cachedFolderId = null;
-      onAuthFailure?.();
-    }
-  });
+    });
+
+  return () => {
+    active = false;
+    unsubscribeAuth?.();
+  };
 }
 
 export async function signInWithGoogleDrive(): Promise<{
   user: User;
   accessToken: string;
 }> {
+  const auth = await getFirebaseAuthInstance();
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
@@ -70,9 +117,13 @@ export function getDriveAccessToken(): string | null {
 }
 
 export async function signOutGoogleDrive(): Promise<void> {
-  await auth.signOut();
-  cachedAccessToken = null;
-  cachedFolderId = null;
+  try {
+    const auth = await getFirebaseAuthInstance();
+    await auth.signOut();
+  } finally {
+    cachedAccessToken = null;
+    cachedFolderId = null;
+  }
 }
 
 export class DriveAuthExpiredError extends Error {

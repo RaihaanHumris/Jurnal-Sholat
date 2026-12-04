@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -251,6 +252,61 @@ async function createApp() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Provide Firebase Auth web config at runtime from env vars or gitignored local config
+  // so no keys are ever hardcoded in source code or committed to GitHub.
+  app.get('/api/auth-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    let fileCfg: Record<string, string> = {};
+    try {
+      const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+      if (fs.existsSync(cfgPath)) {
+        const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Record<
+          string,
+          unknown
+        >;
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v === 'string') fileCfg[k] = v;
+        }
+      }
+    } catch {
+      fileCfg = {};
+    }
+
+    const apiKey = process.env.FIREBASE_API_KEY || fileCfg.apiKey || '';
+    const authDomain =
+      process.env.FIREBASE_AUTH_DOMAIN || fileCfg.authDomain || '';
+    const projectId =
+      process.env.FIREBASE_PROJECT_ID || fileCfg.projectId || '';
+    const appId = process.env.FIREBASE_APP_ID || fileCfg.appId || '';
+    const storageBucket =
+      process.env.FIREBASE_STORAGE_BUCKET || fileCfg.storageBucket || '';
+    const messagingSenderId =
+      process.env.FIREBASE_MESSAGING_SENDER_ID ||
+      fileCfg.messagingSenderId ||
+      '';
+
+    if (!apiKey || !authDomain || !projectId) {
+      res.status(503).json({
+        ok: false,
+        error:
+          'Konfigurasi Google Drive Auth belum diatur di environment server.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      config: {
+        apiKey,
+        authDomain,
+        projectId,
+        appId,
+        storageBucket,
+        messagingSenderId,
+      },
+    });
   });
 
   // Analyze uploaded prayer photo with Gemini Vision to read date & time stamps
