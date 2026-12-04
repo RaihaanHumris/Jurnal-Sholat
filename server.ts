@@ -248,10 +248,68 @@ async function fetchGoogleFormHtmlSafely(startUrl: string): Promise<{
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '25mb' }));
+
+  const dataDir = path.resolve(__dirname, 'data');
+  const formConfigPath = path.resolve(dataDir, 'form-config.json');
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Load saved permanent Google Form configuration from server disk (gitignored data/)
+  app.get('/api/form/config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      if (!fs.existsSync(formConfigPath)) {
+        res.json({ ok: true, config: null });
+        return;
+      }
+      const raw = JSON.parse(fs.readFileSync(formConfigPath, 'utf-8')) as unknown;
+      res.json({ ok: true, config: raw });
+    } catch {
+      res.json({ ok: true, config: null });
+    }
+  });
+
+  // Save permanent Google Form configuration to server disk (gitignored data/)
+  app.post('/api/form/config', (req, res) => {
+    try {
+      const incoming = req.body?.config;
+      if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+        res.status(400).json({ ok: false, error: 'Konfigurasi form tidak valid.' });
+        return;
+      }
+      const rawUrl = typeof incoming.formUrl === 'string' ? incoming.formUrl.trim() : '';
+      if (rawUrl) {
+        try {
+          const parsedUrl = new URL(rawUrl);
+          if (
+            parsedUrl.protocol !== 'https:' ||
+            (parsedUrl.hostname !== 'docs.google.com' &&
+              parsedUrl.hostname !== 'forms.gle')
+          ) {
+            res.status(400).json({
+              ok: false,
+              error: 'URL Google Form harus berasal dari docs.google.com atau forms.gle.',
+            });
+            return;
+          }
+        } catch {
+          res.status(400).json({ ok: false, error: 'Format URL Google Form tidak valid.' });
+          return;
+        }
+      }
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true });
+      }
+      fs.writeFileSync(formConfigPath, JSON.stringify(incoming, null, 2), 'utf-8');
+      res.json({ ok: true });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal menyimpan konfigurasi form.';
+      res.status(500).json({ ok: false, error: message });
+    }
   });
 
   // Provide Firebase Auth web config at runtime from env vars or gitignored local config
@@ -312,7 +370,8 @@ async function createApp() {
   // Analyze uploaded prayer photo with Gemini Vision to read date & time stamps
   app.post('/api/analyze-photo', async (req, res) => {
     try {
-      const { imageBase64, mimeType } = req.body ?? {};
+      const { imageBase64, bottomCropBase64, topCropBase64, mimeType } =
+        req.body ?? {};
 
       if (typeof imageBase64 !== 'string' || imageBase64.length < 32) {
         res.status(400).json({ error: 'Data gambar tidak valid atau kosong.' });
@@ -332,36 +391,67 @@ async function createApp() {
         normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime;
       const ai = getGeminiClient();
 
+      const hasBottomCrop =
+        typeof bottomCropBase64 === 'string' && bottomCropBase64.length > 64;
+      const hasTopCrop =
+        typeof topCropBase64 === 'string' && topCropBase64.length > 64;
+
+      const imageParts: Array<
+        { inlineData: { mimeType: string; data: string } } | { text: string }
+      > = [
+        {
+          inlineData: {
+            mimeType: safeMime,
+            data: imageBase64,
+          },
+        },
+      ];
+      if (hasBottomCrop) {
+        imageParts.push({
+          inlineData: {
+            mimeType: 'image/jpeg',
+            data: bottomCropBase64,
+          },
+        });
+      }
+      if (hasTopCrop) {
+        imageParts.push({
+          inlineData: {
+            mimeType: 'image/jpeg',
+            data: topCropBase64,
+          },
+        });
+      }
+
       const prompt = [
         'Tugasmu: BACA TANGGAL DAN JAM YANG TERTULIS SECARA VISUAL DI DALAM FOTO INI dengan akurasi 100%.',
-        'Periksa seluruh bagian gambar secara teliti: keempat sudut (kiri atas, kanan atas, kiri bawah, kanan bawah), tepi atas/bawah, kotak watermark GPS Map Camera / Timestamp Camera / NoteCam / OpenCamera, watermark kamera HP (Xiaomi, Samsung, Oppo, Vivo, Realme, Infinix, iPhone), layar jam digital masjid, dan status bar HP.',
+        hasBottomCrop || hasTopCrop
+          ? 'Kamu diberikan beberapa potongan dari foto yang SAMA: Gambar 1 = foto penuh, Gambar 2 = perbesaran tajam bagian BAWAH foto (tempat watermark tanggal/jam kamera biasanya berada), Gambar 3 = perbesaran tajam bagian ATAS foto (tempat status bar HP / watermark atas). Gunakan gambar yang paling jelas untuk membaca setiap angka!'
+          : 'Periksa seluruh bagian gambar secara teliti: keempat sudut (kiri atas, kanan atas, kiri bawah, kanan bawah), tepi atas/bawah, kotak watermark GPS Map Camera / Timestamp Camera / NoteCam / OpenCamera, watermark kamera HP (Xiaomi, Samsung, Oppo, Vivo, Realme, Infinix, iPhone), layar jam digital masjid, dan status bar HP.',
         'ATURAN WAJIB:',
         '- BACA HANYA teks tanggal dan jam yang BENAR-BENAR TERTULIS di dalam gambar. JANGAN PERNAH mengarang atau menebak tanggal hari ini jika tidak terlihat di foto.',
         '- Perhatikan setiap digit angka dengan sangat cermat (bedakan 0/8, 1/7, 2/3, 5/6, 6/9).',
+        '- Untuk watermark GPS Map Camera / Timestamp Camera, kenali 2 format umum berikut:',
+        '  * Format 1 baris: "Minggu, 29/11/2026 18:10 GMT+07.00" -> tanggal 2026-11-29, jam 18:10 (ABAIKAN angka zona waktu "GMT+07.00" / "UTC+07:00" dan ABAIKAN angka koordinat "Lat ..." / "Long ...").',
+        '  * Format 2 baris: baris atas "25 Nov, 2026" dan baris bawah "Rab, 6:09 PM" -> tanggal 2026-11-25, jam 18:09 (konversi 12-jam AM/PM ke 24-jam dengan benar: 6:09 PM = 18:09, 12:15 PM = 12:15, 12:15 AM = 00:15).',
         'Isi field JSON berikut:',
-        '1. rawTimestampText: salin PERSIS apa adanya seluruh teks tanggal, hari, dan jam yang terlihat di foto (contoh: "Kamis, 03/12/2026 12:15:08", "3 Des 2026 04:42 WIB", "2026/11/28 18:04", "12/03/2026 05:30 PM"). Isi "" jika tidak ada.',
-        '2. rawDateText: salin PERSIS bagian tanggalnya saja seperti tertulis di foto (contoh: "03/12/2026", "3 Des 2026", "2026/11/28", "Nov 28, 2026"). Isi "" jika tidak ada tanggal di foto.',
-        '3. dayOfWeek: nama hari yang tertulis di foto jika ada (contoh: "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"). Isi "" jika tidak tertulis.',
-        '4. day (integer 1-31), month (integer 1-12), year (integer 4 digit, misal 2026): angka tanggal, bulan, dan tahun PERSIS dari foto. Untuk format angka XX/YY/ZZZZ atau XX-YY-ZZZZ di Indonesia, angka pertama adalah HARI (day) dan angka kedua adalah BULAN (month), KECUALI jika nama hari di foto membuktikan format bulan/hari/tahun. Nama bulan Indonesia: Jan=1, Feb/Peb=2, Mar=3, Apr=4, Mei/May=5, Jun=6, Jul=7, Agu/Agt/Aug=8, Sep=9, Okt/Oct=10, Nov/Nop=11, Des/Dec=12. Jika tahun 2 digit (mis. 26), ubah ke 2026. Jika tidak tertulis di foto, isi 0.',
+        '1. rawTimestampText: salin PERSIS apa adanya seluruh teks tanggal, hari, dan jam yang terlihat di foto (contoh: "Minggu, 29/11/2026 18:10 GMT+07.00", "25 Nov, 2026 Rab, 6:09 PM", "3 Des 2026 04:42 WIB"). Isi "" jika tidak ada.',
+        '2. rawDateText: salin PERSIS bagian tanggalnya saja seperti tertulis di foto (contoh: "29/11/2026", "25 Nov, 2026", "3 Des 2026", "2026/11/28"). Isi "" jika tidak ada tanggal di foto.',
+        '3. dayOfWeek: nama hari yang tertulis di foto jika ada (contoh: "Senin", "Selasa", "Rabu", "Rab", "Kamis", "Jumat", "Sabtu", "Minggu", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"). Isi "" jika tidak tertulis.',
+        '4. day (integer 1-31), month (integer 1-12), year (integer 4 digit, misal 2026): angka tanggal, bulan, dan tahun PERSIS dari foto. Untuk format angka XX/YY/ZZZZ atau XX-YY-ZZZZ di Indonesia, angka pertama adalah HARI (day) dan angka kedua adalah BULAN (month), KECUALI jika nama hari di foto membuktikan format bulan/hari/tahun. Nama bulan: Jan=1, Feb/Peb=2, Mar=3, Apr=4, Mei/May=5, Jun=6, Jul=7, Agu/Agt/Aug=8, Sep=9, Okt/Oct=10, Nov/Nop=11, Des/Dec=12. Jika tahun 2 digit (mis. 26), ubah ke 2026. Jika tidak tertulis di foto, isi 0.',
         '5. date: format YYYY-MM-DD yang cocok PERSIS dengan tanggal di dalam foto (atau "" jika tanggal tidak terlihat di foto).',
-        '6. time: format 24 jam HH:MM (contoh "04:42", "12:15", "18:05"; konversi AM/PM dengan benar jika 12 jam; atau "" jika jam tidak terlihat di foto).',
+        '6. time: format 24 jam HH:MM (contoh "04:42", "12:15", "18:09", "18:10"; konversi AM/PM dengan benar jika 12 jam; JANGAN pernah mengambil angka offset GMT+07.00 sebagai jam; isi "" jika jam tidak terlihat di foto).',
         '7. foundTimestamp: true jika tanggal ATAU jam terlihat di dalam foto.',
         '8. confidence: "high" jika terbaca jelas, "medium" jika agak buram/sebagian, "low" jika tidak ditemukan.',
-        '9. notes: keterangan singkat 1 kalimat Bahasa Indonesia mengenai posisi stempel yang dibaca (contoh: "Tanggal 28/11/2026 dan jam 12:15 dibaca dari watermark kanan bawah foto.").',
+        '9. notes: keterangan singkat 1 kalimat Bahasa Indonesia mengenai posisi stempel yang dibaca (contoh: "Tanggal 29/11/2026 dan jam 18:10 dibaca dari watermark GPS Map Camera di bagian bawah foto.").',
       ].join('\n');
+
+      imageParts.push({ text: prompt });
 
       const response = await generateVisionWithFallback(
         ai,
         {
-          parts: [
-            {
-              inlineData: {
-                mimeType: safeMime,
-                data: imageBase64,
-              },
-            },
-            { text: prompt },
-          ],
+          parts: imageParts,
         },
         {
           temperature: 0,
@@ -643,12 +733,25 @@ async function createApp() {
 
       const parseTimeToHHMM = (raw: string): string => {
         if (!raw) return '';
-        const match =
-          /\b(\d{1,2})[:.](\d{2})(?:[:.]\d{2})?\s*(am|pm)?\b/i.exec(raw.trim());
-        if (!match) return '';
-        let hh = Number(match[1]);
-        const mm = Number(match[2]);
-        const meridiem = match[3]?.toLowerCase();
+        // Strip timezone offsets (GMT+07.00, UTC+07:00), GPS coords (-7.767120, 110.418730),
+        // and date patterns so they are never misread as the photo's time
+        const sanitized = raw
+          .replace(/\b(?:gmt|utc)\s*[+-]\s*\d{1,2}(?:[:.]\d{2})?\b/gi, ' ')
+          .replace(/-?\d{1,3}\.\d{3,}/g, ' ')
+          .replace(/\b20\d{2}[./-]\d{1,2}[./-]\d{1,2}\b/g, ' ')
+          .replace(/\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g, ' ')
+          .trim();
+        const colonMatch =
+          /\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?\b/i.exec(sanitized);
+        const dotMatch =
+          colonMatch ??
+          /\b(\d{1,2})\.(\d{2})(?:\.\d{2})?(?!\.\d{4})\s*(am|pm|wib|wita|wit)?\b/i.exec(
+            sanitized,
+          );
+        if (!dotMatch) return '';
+        let hh = Number(dotMatch[1]);
+        const mm = Number(dotMatch[2]);
+        const meridiem = dotMatch[3]?.toLowerCase();
         if (mm < 0 || mm > 59) return '';
         if (meridiem === 'pm' && hh >= 1 && hh <= 11) {
           hh += 12;
@@ -794,6 +897,7 @@ async function createApp() {
         'time',
         'datetime',
         'prayer',
+        'photo_url',
         'static',
         'ignore',
       ]);
@@ -947,6 +1051,10 @@ async function createApp() {
         });
         return;
       }
+
+      // Standard Google Forms submission metadata for reliable direct /formResponse POST
+      formParams.set('fvv', '1');
+      formParams.set('pageHistory', '0');
 
       const submitRes = await fetch(resolved.responseUrl, {
         method: 'POST',

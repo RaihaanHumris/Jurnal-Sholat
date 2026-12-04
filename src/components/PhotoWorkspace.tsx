@@ -302,13 +302,19 @@ export function PhotoWorkspace({
           </h1>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
             <span className="max-w-[220px] truncate font-medium text-slate-700 sm:max-w-[280px]">
-              {hasMappedFields ? config.formTitle : 'Mode Catat Langsung'}
+              {hasMappedFields
+                ? `Link Tetap · ${config.formTitle}`
+                : hasValidFormUrl
+                  ? `Link Tetap · ${config.formTitle}`
+                  : 'Mode Catat Langsung'}
             </span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">
               {hasMappedFields
-                ? `${mappedActiveFields.length} kolom Google Form aktif`
-                : 'Google Form opsional di tab Atur Form'}
+                ? `${mappedActiveFields.length} kolom siap kirim otomatis`
+                : hasValidFormUrl
+                  ? 'Periksa kolom di tab Atur Form'
+                  : 'Atur link tetap Google Form di tab Atur Form'}
             </span>
             {queue.length > 0 && (
               <>

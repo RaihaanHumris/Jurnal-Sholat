@@ -58,6 +58,8 @@ export interface FormConfig {
   fields: FormFieldMapping[];
   prayerWindows: PrayerWindow[];
   lastInspectedAt?: string;
+  prefillSourceUrl?: string;
+  fieldsLocked?: boolean;
 }
 
 export type QueueItemStatus =

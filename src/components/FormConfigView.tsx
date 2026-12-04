@@ -9,9 +9,12 @@ import {
   ExternalLink,
   Link2,
   Loader2,
+  Lock,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
+  Send,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -32,6 +35,7 @@ import { DEFAULT_PRAYER_WINDOWS } from '../lib/prayerTime.ts';
 interface FormConfigViewProps {
   config: FormConfig;
   onChangeConfig: (next: FormConfig) => void;
+  onPersistFixedConfig?: (next: FormConfig) => Promise<boolean>;
   onGoToUpload: () => void;
 }
 
@@ -63,9 +67,13 @@ const FIELD_TYPE_LABELS: Record<GoogleFormFieldType, string> = {
 export function FormConfigView({
   config,
   onChangeConfig,
+  onPersistFixedConfig,
   onGoToUpload,
 }: FormConfigViewProps) {
   const [urlInput, setUrlInput] = useState(config.formUrl || '');
+  const [isEditingFixedUrl, setIsEditingFixedUrl] = useState(
+    () => !config.formUrl.trim(),
+  );
   const [isInspecting, setIsInspecting] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     tone: 'success' | 'warning' | 'error';
@@ -77,9 +85,34 @@ export function FormConfigView({
   const [importMode, setImportMode] = useState<ImportMode>('prefill');
   const [htmlInput, setHtmlInput] = useState('');
   const [prefillInput, setPrefillInput] = useState('');
+  const [isEditingPrefill, setIsEditingPrefill] = useState(
+    () => !config.prefillSourceUrl?.trim(),
+  );
   const [copiedViewSource, setCopiedViewSource] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const savedTimerRef = useRef<number | null>(null);
+  const lastPropUrlRef = useRef(config.formUrl);
+  const lastPropPrefillRef = useRef(config.prefillSourceUrl ?? '');
+
+  useEffect(() => {
+    if (config.formUrl !== lastPropUrlRef.current) {
+      lastPropUrlRef.current = config.formUrl;
+      setUrlInput(config.formUrl || '');
+      if (config.formUrl.trim()) {
+        setIsEditingFixedUrl(false);
+      }
+    }
+  }, [config.formUrl]);
+
+  useEffect(() => {
+    const nextPrefill = config.prefillSourceUrl ?? '';
+    if (nextPrefill !== lastPropPrefillRef.current) {
+      lastPropPrefillRef.current = nextPrefill;
+      if (nextPrefill.trim()) {
+        setIsEditingPrefill(false);
+      }
+    }
+  }, [config.prefillSourceUrl]);
 
   useEffect(() => {
     return () => {
@@ -87,25 +120,51 @@ export function FormConfigView({
     };
   }, []);
 
-  const commitConfig = (next: FormConfig) => {
-    onChangeConfig(next);
+  const showSavedFlash = () => {
     setSavedNotice(true);
     if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
-    savedTimerRef.current = window.setTimeout(() => setSavedNotice(false), 1800);
+    savedTimerRef.current = window.setTimeout(() => setSavedNotice(false), 2000);
+  };
+
+  const commitConfig = (next: FormConfig) => {
+    lastPropUrlRef.current = next.formUrl;
+    onChangeConfig(next);
+    showSavedFlash();
+  };
+
+  const persistFixedConfigNow = async (next: FormConfig) => {
+    lastPropUrlRef.current = next.formUrl;
+    if (onPersistFixedConfig) {
+      await onPersistFixedConfig(next);
+    } else {
+      onChangeConfig(next);
+    }
+    showSavedFlash();
   };
 
   const normalizedUrlResult = normalizeGoogleFormUrl(urlInput);
   const normalizedViewUrl = normalizedUrlResult.valid
     ? (normalizedUrlResult.viewformUrl ?? '')
     : '';
-  const viewSourceCommand = normalizedViewUrl
-    ? `view-source:${normalizedViewUrl}`
+  const pinnedFormResult = normalizeGoogleFormUrl(config.formUrl);
+  const pinnedFormUrl = pinnedFormResult.valid
+    ? (pinnedFormResult.viewformUrl ?? '')
+    : config.formUrl.trim();
+  const viewSourceCommand = (normalizedViewUrl || pinnedFormUrl)
+    ? `view-source:${normalizedViewUrl || pinnedFormUrl}`
     : '';
   const activeFieldCount = config.fields.filter(
     (f) => f.role !== 'ignore',
   ).length;
+  const isReadyForAutoSubmit =
+    Boolean(pinnedFormUrl) &&
+    activeFieldCount > 0 &&
+    !config.requiresLogin &&
+    !config.hasFileUpload;
 
-  const handleInspectUrl = async () => {
+  const handleInspectUrl = async (overrideUrl?: string) => {
+    const targetUrl = (overrideUrl ?? urlInput).trim();
+    if (!targetUrl) return;
     setIsInspecting(true);
     setStatusBanner(null);
 
@@ -113,7 +172,7 @@ export function FormConfigView({
       const response = await fetch('/api/form/inspect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ formUrl: urlInput }),
+        body: JSON.stringify({ formUrl: targetUrl }),
       });
       const data = (await response.json()) as {
         ok?: boolean;
@@ -135,37 +194,71 @@ export function FormConfigView({
         return;
       }
 
+      const resolvedUrl =
+        data.viewformUrl ||
+        normalizeGoogleFormUrl(targetUrl).viewformUrl ||
+        targetUrl;
+      setUrlInput(resolvedUrl);
+
       if (data.requiresLogin) {
-        commitConfig({
+        await persistFixedConfigNow({
           ...config,
-          formUrl: data.viewformUrl || normalizedViewUrl,
+          formUrl: resolvedUrl,
           requiresLogin: true,
           lastInspectedAt: new Date().toISOString(),
         });
+        setIsEditingFixedUrl(false);
         setStatusBanner({
           tone: 'warning',
           text:
             data.message ||
-            'Form ini mewajibkan login Google. Gunakan tab Link Pre-Fill atau Kode Sumber HP di bawah untuk menghubungkan kolomnya.',
+            'Link sudah disimpan sebagai Link Tetap, tetapi Google Form ini mewajibkan login Google. Matikan "Batasi ke 1 tanggapan / Wajib login" di setelan Google Form agar bisa kirim otomatis langsung dari web, atau impor kolom via Link Pre-Fill di bawah.',
         });
         return;
       }
 
-      commitConfig({
+      const isSameForm = resolvedUrl === config.formUrl;
+      const keepLockedFields =
+        isSameForm && Boolean(config.fieldsLocked) && config.fields.length > 0;
+      const inspectedFields = data.fields ?? [];
+      const mergedFields = keepLockedFields
+        ? config.fields.map((existing) => {
+            const matched = inspectedFields.find(
+              (f) => f.entryId === existing.entryId,
+            );
+            if (!matched) return existing;
+            return {
+              ...existing,
+              options:
+                existing.options.length > 0 ? existing.options : matched.options,
+              fieldType:
+                existing.fieldType === 'unknown'
+                  ? matched.fieldType
+                  : existing.fieldType,
+            };
+          })
+        : inspectedFields;
+
+      await persistFixedConfigNow({
         ...config,
-        formUrl: data.viewformUrl || normalizedViewUrl,
+        formUrl: resolvedUrl,
         formTitle: data.formTitle || config.formTitle,
         requiresLogin: false,
         hasFileUpload: Boolean(data.hasFileUpload),
-        fields: data.fields ?? [],
+        autoSubmitOnUpload: true,
+        fields: mergedFields,
+        fieldsLocked: keepLockedFields ? true : mergedFields.length > 0,
         prayerWindows: data.syncedPrayerWindows ?? config.prayerWindows,
         lastInspectedAt: new Date().toISOString(),
       });
+      setIsEditingFixedUrl(false);
       setStatusBanner({
         tone: 'success',
-        text:
-          data.message ||
-          `Berhasil mendeteksi ${(data.fields ?? []).length} kolom Google Form.`,
+        text: keepLockedFields
+          ? `Link Tetap aktif & ${mergedFields.length} Kolom Tetap Anda tetap dipertahankan.`
+          : data.hasFileUpload
+            ? `Link Tetap tersimpan (${mergedFields.length} kolom). Karena form memakai unggah file Google, kirim langsung memakai "Buka Form Terisi" atau ganti ke kolom Jawaban Singkat "Link Foto" untuk kirim 100% otomatis dari web.`
+            : `Link Tetap tersimpan & ${mergedFields.length} kolom terdeteksi sebagai Kolom Tetap! Setiap foto yang diunggah sekarang bisa langsung dikirim otomatis dari web ini.`,
       });
     } catch (err) {
       setStatusBanner({
@@ -192,19 +285,22 @@ export function FormConfigView({
       return;
     }
 
-    commitConfig({
+    const nextUrl = normalizedViewUrl || pinnedFormUrl;
+    void persistFixedConfigNow({
       ...config,
-      formUrl: normalizedViewUrl,
+      formUrl: nextUrl,
       formTitle: parsed.formTitle,
       hasFileUpload: parsed.hasFileUpload,
       fields: parsed.fields,
+      fieldsLocked: true,
       prayerWindows: parsed.syncedPrayerWindows,
       lastInspectedAt: new Date().toISOString(),
     });
+    if (nextUrl) setIsEditingFixedUrl(false);
     setHtmlInput('');
     setStatusBanner({
       tone: 'success',
-      text: `Berhasil membaca ${parsed.fields.length} kolom dari "${parsed.formTitle}".`,
+      text: `Link Tetap & ${parsed.fields.length} Kolom Tetap tersimpan dari "${parsed.formTitle}".`,
     });
     setActiveSection('fields');
   };
@@ -221,21 +317,38 @@ export function FormConfigView({
       return;
     }
 
-    const nextUrl = parsed.viewformUrl || normalizedViewUrl;
+    const nextUrl = parsed.viewformUrl || normalizedViewUrl || pinnedFormUrl;
     setUrlInput(nextUrl);
-    commitConfig({
+    setIsEditingFixedUrl(false);
+    setIsEditingPrefill(false);
+    lastPropPrefillRef.current = raw;
+    void persistFixedConfigNow({
       ...config,
       formUrl: nextUrl,
+      prefillSourceUrl: raw,
       fields: parsed.fields,
+      fieldsLocked: true,
+      autoSubmitOnUpload: true,
       prayerWindows: parsed.syncedPrayerWindows,
       lastInspectedAt: new Date().toISOString(),
     });
     setPrefillInput('');
     setStatusBanner({
       tone: 'success',
-      text: `Berhasil mengekstrak ${parsed.fields.length} kolom dari link Pre-Fill.`,
+      text: `Link Tetap & ${parsed.fields.length} kolom dari Link Pre-Fill berhasil disimpan sebagai Kolom Tetap permanen.`,
     });
     setActiveSection('fields');
+  };
+
+  const handleLockFieldsPermanent = async () => {
+    await persistFixedConfigNow({
+      ...config,
+      fieldsLocked: true,
+    });
+    setStatusBanner({
+      tone: 'success',
+      text: `${config.fields.length} kolom berhasil dikunci & disimpan permanen sebagai Kolom Tetap.`,
+    });
   };
 
   const handlePasteClipboardToPrefill = async () => {
@@ -275,9 +388,11 @@ export function FormConfigView({
       const text = (await navigator.clipboard.readText()).trim();
       if (!text) return;
       setUrlInput(text);
-      const norm = normalizeGoogleFormUrl(text);
-      if (norm.valid && norm.viewformUrl) {
-        commitConfig({ ...config, formUrl: norm.viewformUrl });
+      if (
+        text.startsWith('https://docs.google.com/forms/') ||
+        text.startsWith('https://forms.gle/')
+      ) {
+        void handleInspectUrl(text);
       }
     } catch {
       setStatusBanner({
@@ -313,7 +428,7 @@ export function FormConfigView({
     };
     commitConfig({
       ...config,
-      formUrl: normalizedViewUrl,
+      formUrl: normalizedViewUrl || pinnedFormUrl,
       fields: [...config.fields, nextField],
     });
     setActiveSection('fields');
@@ -363,7 +478,7 @@ export function FormConfigView({
     ];
     commitConfig({
       ...config,
-      formUrl: normalizedViewUrl,
+      formUrl: normalizedViewUrl || pinnedFormUrl,
       fields: preset,
     });
     setStatusBanner({
@@ -417,7 +532,7 @@ export function FormConfigView({
             )}
           </div>
           <p className="text-xs text-slate-500">
-            Pengaturan tersimpan otomatis di HP/browser ini.
+            Link Google Form & pemetaan kolom tersimpan permanen di server dan HP ini.
           </p>
         </div>
 
@@ -494,74 +609,185 @@ export function FormConfigView({
         </div>
       )}
 
-      {/* SECTION 1: Link Form & Importer */}
+      {/* SECTION 1: Fixed Google Form Link & Importer */}
       {activeSection === 'form' && (
         <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-4 sm:rounded-xl sm:p-5">
           <div className="space-y-1">
             <h2 className="text-base font-bold text-slate-900">
-              Tautan Google Form Tujuan (Opsional)
+              Link Tetap Google Form Tujuan
             </h2>
             <p className="text-xs text-slate-500">
-              Tempel link Google Form yang ingin dihubungkan lalu ketuk{' '}
-              <span className="font-semibold text-slate-700">Periksa Form</span>. Jika belum punya link, Anda tetap bisa mencatat langsung dari foto.
+              Simpan sekali sebagai link tetap (mendukung link <span className="font-mono">docs.google.com/forms</span> maupun <span className="font-mono">forms.gle</span>). Link tidak akan hilang saat halaman dimuat ulang.
             </p>
           </div>
 
-          <div className="space-y-2.5 sm:flex sm:gap-2.5 sm:space-y-0">
-            <input
-              type="url"
-              value={urlInput}
-              onChange={(e) => {
-                const val = e.target.value;
-                setUrlInput(val);
-                if (!val.trim()) {
-                  commitConfig({ ...config, formUrl: '' });
-                  return;
-                }
-                const norm = normalizeGoogleFormUrl(val);
-                if (norm.valid && norm.viewformUrl) {
-                  commitConfig({ ...config, formUrl: norm.viewformUrl });
-                }
-              }}
-              placeholder="Tempel link Google Form baru di sini..."
-              className="min-h-[44px] w-full flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15 sm:rounded-lg sm:text-xs"
-            />
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0">
-              <button
-                type="button"
-                disabled={isInspecting || !urlInput.trim()}
-                onClick={handleInspectUrl}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 sm:rounded-lg"
-              >
-                {isInspecting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+          {pinnedFormUrl && !isEditingFixedUrl ? (
+            <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    <span>Link Tetap Aktif</span>
+                    {config.formTitle && (
+                      <span className="font-medium text-emerald-700">
+                        · {config.formTitle}
+                      </span>
+                    )}
+                  </div>
+                  <p className="break-all font-mono text-xs text-slate-700">
+                    {pinnedFormUrl}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUrlInput(pinnedFormUrl);
+                    setIsEditingFixedUrl(true);
+                  }}
+                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Ganti Link
+                </button>
+              </div>
+
+              <p className="text-xs leading-relaxed text-slate-700">
+                {isReadyForAutoSubmit ? (
+                  <>
+                    <span className="font-semibold text-emerald-800">
+                      Siap kirim otomatis dari web:
+                    </span>{' '}
+                    {activeFieldCount} kolom terhubung. Setiap foto yang diunggah langsung dikirim ke Google Form ini tanpa perlu buka tab baru.
+                  </>
+                ) : config.requiresLogin || config.hasFileUpload ? (
+                  <>
+                    <span className="font-semibold text-amber-800">
+                      Mode form wajib login / unggah file:
+                    </span>{' '}
+                    untuk kirim 100% otomatis langsung dari web, matikan opsi{' '}
+                    <span className="font-semibold">Batasi ke 1 tanggapan / Wajib login</span>{' '}
+                    di setelan Google Form dan pakai kolom{' '}
+                    <span className="font-semibold">Jawaban Singkat</span> untuk Link Foto Drive.
+                  </>
                 ) : (
-                  <Search className="h-4 w-4" />
+                  <>
+                    Link tetap sudah tersimpan. Ketuk{' '}
+                    <span className="font-semibold text-slate-900">
+                      Periksa Ulang Kolom
+                    </span>{' '}
+                    untuk membaca kolom Google Form secara otomatis.
+                  </>
                 )}
-                Periksa Form
-              </button>
-              {normalizedViewUrl ? (
+              </p>
+
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+                <button
+                  type="button"
+                  disabled={isInspecting}
+                  onClick={() => void handleInspectUrl(pinnedFormUrl)}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 sm:min-h-[38px] sm:rounded-lg"
+                >
+                  {isInspecting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Search className="h-4 w-4" />
+                  )}
+                  Periksa Ulang Kolom
+                </button>
                 <a
-                  href={normalizedViewUrl}
+                  href={pinnedFormUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:rounded-lg"
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-[38px] sm:rounded-lg"
                 >
                   <ExternalLink className="h-4 w-4" />
                   Buka Form
                 </a>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handlePasteFormUrl}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:rounded-lg"
-                >
-                  <ClipboardPaste className="h-4 w-4" />
-                  Tempel Link
-                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="space-y-2.5 sm:flex sm:gap-2.5 sm:space-y-0">
+                <input
+                  type="url"
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  placeholder="Tempel link Google Form (docs.google.com/forms/... atau forms.gle/...)"
+                  className="min-h-[44px] w-full flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15 sm:rounded-lg sm:text-xs"
+                />
+                <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0">
+                  <button
+                    type="button"
+                    disabled={isInspecting || !urlInput.trim()}
+                    onClick={() => void handleInspectUrl()}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 sm:rounded-lg"
+                  >
+                    {isInspecting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Lock className="h-4 w-4" />
+                    )}
+                    Simpan Link Tetap
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePasteFormUrl}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:rounded-lg"
+                  >
+                    <ClipboardPaste className="h-4 w-4" />
+                    Tempel Link
+                  </button>
+                </div>
+              </div>
+              {pinnedFormUrl && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUrlInput(pinnedFormUrl);
+                      setIsEditingFixedUrl(false);
+                    }}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                  >
+                    Batal ubah link
+                  </button>
+                </div>
               )}
             </div>
-          </div>
+          )}
+
+          {/* Auto-submit directly from Web toggle */}
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 select-none">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                <Send className="h-3.5 w-3.5 text-emerald-700" />
+                <span>Kirim Otomatis Langsung dari Web</span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Saat foto diunggah dan tanggal + jam berhasil terbaca, data langsung dikirim ke Google Form tetap di atas.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config.autoSubmitOnUpload}
+              onClick={() =>
+                void persistFixedConfigNow({
+                  ...config,
+                  autoSubmitOnUpload: !config.autoSubmitOnUpload,
+                })
+              }
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 sm:h-6 sm:w-11 ${
+                config.autoSubmitOnUpload ? 'bg-emerald-700' : 'bg-slate-200'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform sm:h-4 sm:w-4 ${
+                  config.autoSubmitOnUpload ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </label>
 
           {/* Mobile-Friendly Importer for Login-Protected Forms */}
           <div className="space-y-4 border-t border-slate-200 pt-5">
@@ -615,40 +841,94 @@ export function FormConfigView({
 
             {importMode === 'prefill' && (
               <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                <p className="text-xs leading-relaxed text-slate-700">
-                  Paling mudah di HP: jika Anda pemilik form, buka editor Google Form → ketuk titik tiga (⋮) →{' '}
-                  <span className="font-semibold text-slate-900">
-                    Dapatkan link yang sudah diisi sebelumnya
-                  </span>
-                  , isi contoh tanggal, jam, dan waktu sholat, lalu salin link-nya dan tempel di sini.
-                </p>
+                {config.prefillSourceUrl && !isEditingPrefill ? (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                          <Lock className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            Kolom Tetap dari Link Pre-Fill ({config.fields.length} kolom)
+                          </span>
+                        </div>
+                        <p className="break-all font-mono text-[11px] text-slate-600">
+                          {config.prefillSourceUrl}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPrefillInput(config.prefillSourceUrl ?? '');
+                          setIsEditingPrefill(true);
+                        }}
+                        className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Ganti Link Pre-Fill
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveSection('fields')}
+                        className="inline-flex min-h-[40px] items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+                      >
+                        Lihat & Atur Kolom Tetap ({config.fields.length})
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-xs leading-relaxed text-slate-700">
+                      Paling mudah di HP: buka editor Google Form → ketuk titik tiga (⋮) →{' '}
+                      <span className="font-semibold text-slate-900">
+                        Dapatkan link yang sudah diisi sebelumnya
+                      </span>
+                      , isi contoh tanggal, jam, dan waktu sholat, lalu salin link-nya dan tempel di sini. Semua kolom otomatis disimpan sebagai{' '}
+                      <span className="font-semibold text-emerald-800">Kolom Tetap</span>.
+                    </p>
 
-                <input
-                  type="url"
-                  value={prefillInput}
-                  onChange={(e) => setPrefillInput(e.target.value)}
-                  placeholder="Tempel link Pre-Fill (...viewform?usp=pp_url&entry...)"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-800 focus:border-emerald-700 focus:outline-none sm:rounded-lg sm:text-xs"
-                />
+                    <input
+                      type="url"
+                      value={prefillInput}
+                      onChange={(e) => setPrefillInput(e.target.value)}
+                      placeholder="Tempel link Pre-Fill (...viewform?usp=pp_url&entry...)"
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-800 focus:border-emerald-700 focus:outline-none sm:rounded-lg sm:text-xs"
+                    />
 
-                <div className="grid grid-cols-1 gap-2 sm:flex sm:justify-end">
-                  <button
-                    type="button"
-                    onClick={handlePasteClipboardToPrefill}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 sm:rounded-lg"
-                  >
-                    <ClipboardPaste className="h-4 w-4" />
-                    Tempel dari Clipboard
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!prefillInput.trim()}
-                    onClick={() => handleExtractFromPrefill()}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 sm:rounded-lg"
-                  >
-                    Impor Kolom Otomatis
-                  </button>
-                </div>
+                    <div className="grid grid-cols-1 gap-2 sm:flex sm:items-center sm:justify-end">
+                      {config.prefillSourceUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPrefillInput('');
+                            setIsEditingPrefill(false);
+                          }}
+                          className="inline-flex min-h-[40px] items-center justify-center px-3 text-xs font-medium text-slate-500 hover:text-slate-800 sm:mr-auto"
+                        >
+                          Batal
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handlePasteClipboardToPrefill}
+                        className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 sm:rounded-lg"
+                      >
+                        <ClipboardPaste className="h-4 w-4" />
+                        Tempel dari Clipboard
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!prefillInput.trim()}
+                        onClick={() => handleExtractFromPrefill()}
+                        className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 sm:rounded-lg"
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        Simpan Jadi Kolom Tetap
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -731,7 +1011,7 @@ export function FormConfigView({
             {importMode === 'manual' && (
               <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
                 <p className="text-xs leading-relaxed text-slate-700">
-                  Buat langsung 3 kolom standar (Tanggal, Jam, Waktu Sholat) atau tambah kolom satu per satu di tab{' '}
+                  Buat langsung 4 kolom standar (Tanggal, Jam, Waktu Sholat, Link Foto Drive) atau tambah kolom satu per satu di tab{' '}
                   <span className="font-semibold text-slate-900">2. Kolom</span>.
                 </p>
                 <div className="grid grid-cols-1 gap-2 sm:flex">
@@ -741,7 +1021,7 @@ export function FormConfigView({
                     className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 sm:rounded-lg"
                   >
                     <Plus className="h-4 w-4" />
-                    Buat 3 Kolom Standar
+                    Buat 4 Kolom Standar
                   </button>
                   <button
                     type="button"
@@ -762,14 +1042,32 @@ export function FormConfigView({
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white sm:rounded-xl">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-5">
             <div>
-              <h2 className="text-base font-bold text-slate-900">
-                Pemetaan Kolom Google Form ({config.fields.length})
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900">
+                  Pemetaan Kolom Google Form ({config.fields.length})
+                </h2>
+                {config.fieldsLocked && config.fields.length > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                    <Lock className="h-3 w-3" />
+                    Kolom Tetap
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-500">
-                Cocokkan setiap <span className="font-mono">entry.ID</span> dengan data hasil foto.
+                Cocokkan setiap <span className="font-mono">entry.ID</span> dengan data hasil foto. Semua perubahan tersimpan permanen.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {config.fields.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleLockFieldsPermanent()}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  Simpan Kolom Tetap
+                </button>
+              )}
               {config.fields.length === 0 && (
                 <button
                   type="button"

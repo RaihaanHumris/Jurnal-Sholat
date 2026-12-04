@@ -329,7 +329,11 @@ export function parsePrefilledGoogleFormUrl(
   const seen = new Set<string>();
   const syncedWindows = [...existingWindows];
 
-  for (const [key, value] of parsed.searchParams.entries()) {
+  for (const [rawKey, value] of parsed.searchParams.entries()) {
+    const splitMatch = /^(entry\.\d+)(?:_(year|month|day|hour|minute))$/.exec(rawKey);
+    const key = splitMatch ? splitMatch[1] : rawKey;
+    const splitSuffix = splitMatch ? splitMatch[2] : null;
+
     if (!/^entry\.\d+$/.test(key) || seen.has(key)) continue;
     seen.add(key);
 
@@ -343,24 +347,53 @@ export function parsePrefilledGoogleFormUrl(
     let timeFormat: FormFieldMapping['timeFormat'] = 'HH:MM';
     let staticValue = trimmedVal;
 
-    // Detect date pattern
-    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmedVal)) {
+    // Detect split Google Date / Time params first
+    if (splitSuffix === 'year' || splitSuffix === 'month' || splitSuffix === 'day') {
       role = 'date';
       fieldType = 'date';
       label = 'Tanggal';
       dateFormat = 'google_date';
       staticValue = '';
-    } else if (/^\d{2}[/-]\d{2}[/-]\d{4}$/.test(trimmedVal)) {
+    } else if (splitSuffix === 'hour' || splitSuffix === 'minute') {
+      role = 'time';
+      fieldType = 'time';
+      label = 'Jam / Waktu';
+      timeFormat = 'google_time';
+      staticValue = '';
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(trimmedVal)) {
+      role = 'date';
+      fieldType = 'date';
+      label = 'Tanggal';
+      dateFormat = 'google_date';
+      staticValue = '';
+    } else if (/^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$/.test(trimmedVal)) {
       role = 'date';
       fieldType = 'short_text';
       label = 'Tanggal';
       dateFormat = trimmedVal.includes('/') ? 'DD/MM/YYYY' : 'DD-MM-YYYY';
       staticValue = '';
-    } else if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(trimmedVal)) {
+    } else if (/^\d{1,2}\s+[a-zA-Z]{3,10},?\s+\d{4}$/.test(trimmedVal)) {
+      role = 'date';
+      fieldType = 'short_text';
+      label = 'Tanggal';
+      dateFormat = 'DD MMMM YYYY';
+      staticValue = '';
+    } else if (
+      /^\d{1,2}[:.]\d{2}(?::\d{2})?(\s*(am|pm|wib|wita|wit))?$/i.test(trimmedVal)
+    ) {
       role = 'time';
-      fieldType = 'time';
+      fieldType = trimmedVal.includes(':') && !/am|pm|wib|wita|wit/i.test(trimmedVal)
+        ? 'time'
+        : 'short_text';
       label = 'Jam / Waktu';
-      timeFormat = 'google_time';
+      timeFormat =
+        fieldType === 'time'
+          ? 'google_time'
+          : trimmedVal.includes('.')
+            ? 'HH.MM'
+            : /wib/i.test(trimmedVal)
+              ? 'HH:MM WIB'
+              : 'HH:MM';
       staticValue = '';
     } else if (
       /^https?:\/\//i.test(trimmedVal) ||

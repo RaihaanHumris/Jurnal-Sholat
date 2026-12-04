@@ -20,10 +20,12 @@ import {
 import { analyzePrayerPhoto } from './lib/photoExtractor.ts';
 import { detectPrayerFromTime } from './lib/prayerTime.ts';
 import {
+  fetchServerFormConfig,
   loadFormConfig,
   loadHistory,
   saveFormConfig,
   saveHistory,
+  saveServerFormConfig,
 } from './lib/storage.ts';
 import { PhotoWorkspace } from './components/PhotoWorkspace.tsx';
 import { FormConfigView } from './components/FormConfigView.tsx';
@@ -57,6 +59,8 @@ export default function App() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const configRef = useRef<FormConfig>(config);
   const queueRef = useRef<PhotoQueueItem[]>(queue);
+  const hasHydratedServerConfigRef = useRef(false);
+  const serverSyncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const unsubscribe = initDriveAuth(
@@ -73,10 +77,53 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  // Hydrate fixed Google Form config from server so link stays permanent across reloads & devices
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const serverConfig = await fetchServerFormConfig();
+      if (cancelled) return;
+      if (serverConfig && (serverConfig.formUrl.trim() || serverConfig.fields.length > 0)) {
+        configRef.current = serverConfig;
+        saveFormConfig(serverConfig);
+        setConfig(serverConfig);
+      } else if (configRef.current.formUrl.trim() || configRef.current.fields.length > 0) {
+        void saveServerFormConfig(configRef.current);
+      }
+      hasHydratedServerConfigRef.current = true;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     configRef.current = config;
     saveFormConfig(config);
+    if (!hasHydratedServerConfigRef.current) return;
+    if (serverSyncTimerRef.current) {
+      window.clearTimeout(serverSyncTimerRef.current);
+    }
+    serverSyncTimerRef.current = window.setTimeout(() => {
+      void saveServerFormConfig(configRef.current);
+    }, 300);
+    return () => {
+      if (serverSyncTimerRef.current) {
+        window.clearTimeout(serverSyncTimerRef.current);
+      }
+    };
   }, [config]);
+
+  const handlePersistFixedConfig = useCallback(
+    async (next: FormConfig): Promise<boolean> => {
+      configRef.current = next;
+      setConfig(next);
+      saveFormConfig(next);
+      hasHydratedServerConfigRef.current = true;
+      return saveServerFormConfig(next);
+    },
+    [],
+  );
 
   useEffect(() => {
     queueRef.current = queue;
@@ -399,8 +446,10 @@ export default function App() {
 
   const handleFilesAdded = useCallback(
     (incoming: FileList | File[]) => {
-      const files = Array.from(incoming).filter((f) =>
-        f.type.startsWith('image/'),
+      const files = Array.from(incoming).filter(
+        (f) =>
+          f.type.startsWith('image/') ||
+          /\.(jpe?g|png|webp|heic|heif|bmp|gif)$/i.test(f.name),
       );
       if (files.length === 0) return;
 
@@ -781,6 +830,7 @@ export default function App() {
               <FormConfigView
                 config={config}
                 onChangeConfig={setConfig}
+                onPersistFixedConfig={handlePersistFixedConfig}
                 onGoToUpload={() => setActiveTab('upload')}
               />
             )}
