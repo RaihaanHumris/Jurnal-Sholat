@@ -374,7 +374,9 @@ export function PhotoWorkspace({
               : 'Masuk dengan Google agar setiap foto yang Anda unggah otomatis masuk ke Drive dan link-nya ikut terisi ke Google Form.'}
           </p>
           {driveAuthError && (
-            <p className="text-xs font-medium text-red-700">{driveAuthError}</p>
+            <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium leading-relaxed text-red-800">
+              {driveAuthError}
+            </div>
           )}
         </div>
 

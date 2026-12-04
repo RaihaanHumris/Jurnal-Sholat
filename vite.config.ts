@@ -6,7 +6,68 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  // Load public Firebase Web Auth config from env vars or local gitignored firebase-applet-config.json
+  // so Firebase Auth initializes synchronously inside click gestures (preventing popup blocking)
+  // while keeping firebase-applet-config.json excluded from GitHub.
+  let fileFirebaseCfg: Record<string, string> = {};
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Record<
+        string,
+        unknown
+      >;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string') fileFirebaseCfg[k] = v;
+      }
+    }
+  } catch {
+    fileFirebaseCfg = {};
+  }
+
+  const fbApiKey =
+    process.env.VITE_FIREBASE_API_KEY ||
+    process.env.FIREBASE_API_KEY ||
+    fileFirebaseCfg.apiKey ||
+    '';
+  const fbAuthDomain =
+    process.env.VITE_FIREBASE_AUTH_DOMAIN ||
+    process.env.FIREBASE_AUTH_DOMAIN ||
+    fileFirebaseCfg.authDomain ||
+    '';
+  const fbProjectId =
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    process.env.FIREBASE_PROJECT_ID ||
+    fileFirebaseCfg.projectId ||
+    '';
+  const firebaseWebConfig =
+    fbApiKey && fbAuthDomain && fbProjectId
+      ? {
+          apiKey: fbApiKey,
+          authDomain: fbAuthDomain,
+          projectId: fbProjectId,
+          appId:
+            process.env.VITE_FIREBASE_APP_ID ||
+            process.env.FIREBASE_APP_ID ||
+            fileFirebaseCfg.appId ||
+            '',
+          storageBucket:
+            process.env.VITE_FIREBASE_STORAGE_BUCKET ||
+            process.env.FIREBASE_STORAGE_BUCKET ||
+            fileFirebaseCfg.storageBucket ||
+            '',
+          messagingSenderId:
+            process.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+            process.env.FIREBASE_MESSAGING_SENDER_ID ||
+            fileFirebaseCfg.messagingSenderId ||
+            '',
+        }
+      : null;
+
   return {
+    define: {
+      __FIREBASE_WEB_CONFIG__: JSON.stringify(firebaseWebConfig),
+    },
     plugins: [
       react(),
       tailwindcss(),

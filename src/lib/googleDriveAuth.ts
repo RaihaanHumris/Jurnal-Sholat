@@ -1,12 +1,25 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   type Auth,
   type User,
 } from 'firebase/auth';
+
+interface FirebaseWebConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  appId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+}
+
+declare const __FIREBASE_WEB_CONFIG__: FirebaseWebConfig | null | undefined;
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
 
@@ -14,42 +27,123 @@ const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
   provider.addScope(scope);
 }
+provider.setCustomParameters({ prompt: 'select_account' });
 
 // Keep access token strictly in memory (never in localStorage or sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let cachedFolderId: string | null = null;
+let cachedAuth: Auth | null = null;
 let authInstancePromise: Promise<Auth> | null = null;
 
+function readInlineFirebaseConfig(): FirebaseWebConfig | null {
+  try {
+    if (
+      typeof __FIREBASE_WEB_CONFIG__ !== 'undefined' &&
+      __FIREBASE_WEB_CONFIG__ &&
+      __FIREBASE_WEB_CONFIG__.apiKey &&
+      __FIREBASE_WEB_CONFIG__.authDomain &&
+      __FIREBASE_WEB_CONFIG__.projectId
+    ) {
+      return __FIREBASE_WEB_CONFIG__;
+    }
+  } catch {
+    // Ignore when __FIREBASE_WEB_CONFIG__ is not defined
+  }
+
+  const env = import.meta.env as Record<string, string | undefined>;
+  if (
+    env.VITE_FIREBASE_API_KEY &&
+    env.VITE_FIREBASE_AUTH_DOMAIN &&
+    env.VITE_FIREBASE_PROJECT_ID
+  ) {
+    return {
+      apiKey: env.VITE_FIREBASE_API_KEY,
+      authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
+      projectId: env.VITE_FIREBASE_PROJECT_ID,
+      appId: env.VITE_FIREBASE_APP_ID || '',
+      storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || '',
+      messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+    };
+  }
+
+  return null;
+}
+
+function getSyncFirebaseAuth(): Auth | null {
+  if (cachedAuth) return cachedAuth;
+  const inlineCfg = readInlineFirebaseConfig();
+  if (!inlineCfg) return null;
+  const app = getApps().length > 0 ? getApp() : initializeApp(inlineCfg);
+  cachedAuth = getAuth(app);
+  return cachedAuth;
+}
+
 async function getFirebaseAuthInstance(): Promise<Auth> {
+  const syncAuth = getSyncFirebaseAuth();
+  if (syncAuth) return syncAuth;
   if (authInstancePromise) return authInstancePromise;
 
   authInstancePromise = (async () => {
-    const res = await fetch('/api/auth-config', { cache: 'no-store' });
-    const data = (await res.json()) as {
-      ok?: boolean;
-      config?: {
-        apiKey: string;
-        authDomain: string;
-        projectId: string;
-        appId?: string;
-        storageBucket?: string;
-        messagingSenderId?: string;
+    try {
+      const res = await fetch('/api/auth-config', { cache: 'no-store' });
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'Konfigurasi login Google belum tersedia di hosting ini. Tambahkan variabel VITE_FIREBASE_* atau jalankan lewat server aplikasi.',
+        );
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        config?: FirebaseWebConfig;
+        error?: string;
       };
-      error?: string;
-    };
-    if (!res.ok || !data.ok || !data.config) {
+      if (!res.ok || !data.ok || !data.config) {
+        throw new Error(
+          data.error ||
+            'Konfigurasi masuk Google belum tersedia di environment server.',
+        );
+      }
+      const app = getApps().length > 0 ? getApp() : initializeApp(data.config);
+      cachedAuth = getAuth(app);
+      return cachedAuth;
+    } catch (err) {
+      // Never poison the cached promise on failure so the user can retry cleanly
       authInstancePromise = null;
-      throw new Error(
-        data.error ||
-          'Konfigurasi masuk Google belum tersedia di environment server.',
-      );
+      throw err;
     }
-    const app = getApps().length > 0 ? getApp() : initializeApp(data.config);
-    return getAuth(app);
   })();
 
   return authInstancePromise;
+}
+
+function formatFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+
+  switch (code) {
+    case 'auth/popup-blocked':
+      return 'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini atau buka aplikasi di tab browser penuh (bukan pratinjau).';
+    case 'auth/popup-closed-by-user':
+      return 'Jendela login Google ditutup sebelum selesai. Silakan ketuk "Sign in with Google" lagi untuk melanjutkan.';
+    case 'auth/cancelled-popup-request':
+      return 'Permintaan login sebelumnya dibatalkan. Silakan ketuk "Sign in with Google" sekali lagi.';
+    case 'auth/unauthorized-domain': {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+      return `Domain "${host}" belum terdaftar di Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    case 'auth/network-request-failed':
+      return 'Koneksi internet terputus saat login Google. Periksa jaringan Anda lalu coba lagi.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Browser atau mode tampilan ini tidak mendukung popup login. Coba buka aplikasi langsung di Chrome/Safari.';
+    default:
+      return error instanceof Error
+        ? error.message
+        : 'Gagal masuk dengan Google Drive. Silakan coba lagi.';
+  }
 }
 
 export function initDriveAuth(
@@ -60,7 +154,25 @@ export function initDriveAuth(
   let unsubscribeAuth: (() => void) | null = null;
 
   void getFirebaseAuthInstance()
-    .then((auth) => {
+    .then(async (auth) => {
+      if (!active) return;
+
+      // Handle returning redirect sign-in (used on mobile / standalone PWA when popup is blocked)
+      try {
+        const redirectResult = await getRedirectResult(auth);
+        if (active && redirectResult) {
+          const credential =
+            GoogleAuthProvider.credentialFromResult(redirectResult);
+          if (credential?.accessToken) {
+            cachedAccessToken = credential.accessToken;
+            cachedFolderId = null;
+            onAuthSuccess?.(redirectResult.user, cachedAccessToken);
+          }
+        }
+      } catch {
+        // Ignore stale redirect state
+      }
+
       if (!active) return;
       unsubscribeAuth = onAuthStateChanged(auth, (user: User | null) => {
         if (user) {
@@ -94,7 +206,8 @@ export async function signInWithGoogleDrive(): Promise<{
   user: User;
   accessToken: string;
 }> {
-  const auth = await getFirebaseAuthInstance();
+  // Prefer synchronous cachedAuth so signInWithPopup executes directly inside the user tap/click gesture
+  const auth = getSyncFirebaseAuth() ?? (await getFirebaseAuthInstance());
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
@@ -107,6 +220,25 @@ export async function signInWithGoogleDrive(): Promise<{
     cachedAccessToken = credential.accessToken;
     cachedFolderId = null;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    const isTopLevelWindow =
+      typeof window !== 'undefined' && window.self === window.top;
+
+    // On mobile browsers / standalone PWA (top-level window), fall back to redirect flow if popup is blocked
+    if (
+      isTopLevelWindow &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, provider);
+      throw new Error('Mengalihkan ke halaman masuk Google...');
+    }
+
+    throw new Error(formatFirebaseAuthError(err));
   } finally {
     isSigningIn = false;
   }
@@ -118,7 +250,7 @@ export function getDriveAccessToken(): string | null {
 
 export async function signOutGoogleDrive(): Promise<void> {
   try {
-    const auth = await getFirebaseAuthInstance();
+    const auth = getSyncFirebaseAuth() ?? (await getFirebaseAuthInstance());
     await auth.signOut();
   } finally {
     cachedAccessToken = null;
