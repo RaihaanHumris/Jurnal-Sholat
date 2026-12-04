@@ -8,10 +8,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  CloudUpload,
   Copy,
   ExternalLink,
   ImagePlus,
   Loader2,
+  LogOut,
   RefreshCw,
   Send,
   Settings2,
@@ -27,11 +29,19 @@ import {
   detectPrayerFromTime,
   formatDateForOutput,
 } from '../lib/prayerTime.ts';
+import { GoogleSignInButton } from './GoogleSignInButton.tsx';
 
 interface PhotoWorkspaceProps {
   config: FormConfig;
   queue: PhotoQueueItem[];
   selectedId: string | null;
+  driveConnected: boolean;
+  driveUserEmail: string | null;
+  isDriveLoggingIn: boolean;
+  driveAuthError: string | null;
+  onDriveSignIn: () => Promise<void>;
+  onDriveSignOut: () => Promise<void>;
+  onUploadItemToDrive: (id: string) => Promise<void>;
   onSelectId: (id: string) => void;
   onFilesAdded: (files: FileList | File[]) => void;
   onUpdateItem: (id: string, patch: Partial<PhotoQueueItem>) => void;
@@ -153,6 +163,13 @@ export function PhotoWorkspace({
   config,
   queue,
   selectedId,
+  driveConnected,
+  driveUserEmail,
+  isDriveLoggingIn,
+  driveAuthError,
+  onDriveSignIn,
+  onDriveSignOut,
+  onUploadItemToDrive,
   onSelectId,
   onFilesAdded,
   onUpdateItem,
@@ -328,6 +345,52 @@ export function PhotoWorkspace({
             />
           </button>
         </label>
+      </div>
+
+      {/* Google Drive Connection Bar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:rounded-xl sm:px-5 sm:py-3.5">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2">
+            <CloudUpload
+              className={`h-4 w-4 shrink-0 ${
+                driveConnected ? 'text-emerald-700' : 'text-slate-400'
+              }`}
+            />
+            <p className="text-xs font-semibold text-slate-900">
+              {driveConnected
+                ? 'Google Drive Terhubung (Folder CatatSholat)'
+                : 'Hubungkan Google Drive untuk Simpan & Isi Foto Otomatis'}
+            </p>
+          </div>
+          <p className="text-xs text-slate-500">
+            {driveConnected
+              ? `Akun ${driveUserEmail || 'Google'} · Foto otomatis diunggah ke Drive dan link fotonya langsung masuk ke Google Form.`
+              : 'Masuk dengan Google agar setiap foto yang Anda unggah otomatis masuk ke Drive dan link-nya ikut terisi ke Google Form.'}
+          </p>
+          {driveAuthError && (
+            <p className="text-xs font-medium text-red-700">{driveAuthError}</p>
+          )}
+        </div>
+
+        <div className="shrink-0">
+          {driveConnected ? (
+            <button
+              type="button"
+              onClick={() => void onDriveSignOut()}
+              className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 sm:min-h-[36px] sm:w-auto sm:rounded-lg"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Putuskan Drive
+            </button>
+          ) : (
+            <GoogleSignInButton
+              onClick={() => void onDriveSignIn()}
+              loading={isDriveLoggingIn}
+              label="Sign in with Google"
+              className="w-full sm:w-auto"
+            />
+          )}
+        </div>
       </div>
 
       {/* Touch-First Upload & Camera Zone */}
@@ -707,6 +770,85 @@ export function PhotoWorkspace({
                   ))}
                 </div>
               )}
+
+              {/* Google Drive Photo Link Status */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:rounded-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                    <CloudUpload className="h-3.5 w-3.5 text-emerald-700" />
+                    <span>Foto Google Drive</span>
+                  </div>
+
+                  {activeItem.driveStatus === 'uploading' ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-700" />
+                      Mengunggah ke Drive...
+                    </span>
+                  ) : activeItem.driveFileUrl ? (
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={activeItem.driveFileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Buka di Drive
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(
+                            `drive_${activeItem.id}`,
+                            activeItem.driveFileUrl ?? '',
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        {copiedKey === `drive_${activeItem.id}` ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-700" />
+                            Tersalin
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            Salin Link
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : driveConnected ? (
+                    <button
+                      type="button"
+                      onClick={() => void onUploadItemToDrive(activeItem.id)}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
+                    >
+                      <CloudUpload className="h-3.5 w-3.5" />
+                      Unggah ke Drive
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void onDriveSignIn()}
+                      className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+                    >
+                      Masuk Google untuk unggah
+                    </button>
+                  )}
+                </div>
+
+                {activeItem.driveFileUrl && (
+                  <p className="mt-1.5 truncate font-mono text-[11px] text-slate-500">
+                    {activeItem.driveFileUrl}
+                  </p>
+                )}
+                {activeItem.driveError && (
+                  <p className="mt-1.5 text-xs text-red-700">
+                    {activeItem.driveError}
+                  </p>
+                )}
+              </div>
 
               {/* Mapped Payload Summary */}
               {activePayload.previewSummary.length > 0 && (

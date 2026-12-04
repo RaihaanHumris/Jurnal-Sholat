@@ -38,6 +38,65 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+const VISION_MODELS = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
+
+async function generateVisionWithFallback(
+  ai: GoogleGenAI,
+  contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'],
+  config: Parameters<GoogleGenAI['models']['generateContent']>[0]['config'],
+) {
+  let lastError: unknown;
+  for (const model of VISION_MODELS) {
+    try {
+      return await ai.models.generateContent({
+        model,
+        contents,
+        config,
+      });
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRetryable =
+        msg.includes('503') ||
+        msg.includes('429') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('high demand') ||
+        msg.includes('overloaded');
+      if (!isRetryable) {
+        throw err;
+      }
+    }
+  }
+  throw lastError ?? new Error('Layanan pembacaan foto sedang sibuk. Coba lagi sebentar.');
+}
+
+function formatGeminiError(error: unknown, fallback: string): {
+  status: number;
+  message: string;
+} {
+  const raw = error instanceof Error ? error.message : fallback;
+  if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.includes('high demand')) {
+    return {
+      status: 503,
+      message: 'Server pembacaan foto sedang ramai. Ketuk Pindai Ulang beberapa detik lagi.',
+    };
+  }
+  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
+    return {
+      status: 429,
+      message: 'Batas permintaan pembacaan foto sementara tercapai. Coba lagi beberapa detik lagi.',
+    };
+  }
+  if (raw.includes('403') || raw.includes('PERMISSION_DENIED')) {
+    return {
+      status: 403,
+      message: 'Akses API pembacaan foto ditolak. Periksa pengaturan GEMINI_API_KEY.',
+    };
+  }
+  return { status: 500, message: raw || fallback };
+}
+
 async function resolveSafeGoogleFormUrl(rawUrl: string): Promise<{
   ok: boolean;
   viewformUrl?: string;
@@ -235,9 +294,9 @@ async function createApp() {
         '9. notes: keterangan singkat 1 kalimat Bahasa Indonesia mengenai posisi stempel yang dibaca (contoh: "Tanggal 28/11/2026 dan jam 12:15 dibaca dari watermark kanan bawah foto.").',
       ].join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
+      const response = await generateVisionWithFallback(
+        ai,
+        {
           parts: [
             {
               inlineData: {
@@ -248,7 +307,7 @@ async function createApp() {
             { text: prompt },
           ],
         },
-        config: {
+        {
           temperature: 0,
           responseMimeType: 'application/json',
           responseSchema: {
@@ -281,7 +340,7 @@ async function createApp() {
             ],
           },
         },
-      });
+      );
 
       const rawJson = (response.text ?? '{}').trim();
       const extracted = JSON.parse(rawJson) as {
@@ -572,15 +631,8 @@ async function createApp() {
               : 'Tidak ditemukan stempel tanggal/jam pada gambar.',
       });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Gagal menganalisis gambar.';
-      const status =
-        message.includes('403') || message.includes('PERMISSION_DENIED')
-          ? 403
-          : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
-            ? 429
-            : 500;
-      res.status(status).json({ error: message });
+      const formatted = formatGeminiError(error, 'Gagal menganalisis gambar.');
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
@@ -617,9 +669,9 @@ async function createApp() {
         '   - options: array teks opsi persis seperti tertulis di screenshot (penting untuk ejaan tepat seperti "Zuhur" vs "Dzuhur", "Asar" vs "Ashar", dll.). Kosong [] jika bukan pilihan.',
       ].join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
+      const response = await generateVisionWithFallback(
+        ai,
+        {
           parts: [
             {
               inlineData: {
@@ -630,7 +682,8 @@ async function createApp() {
             { text: prompt },
           ],
         },
-        config: {
+        {
+          temperature: 0,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -657,7 +710,7 @@ async function createApp() {
             required: ['formTitle', 'fields'],
           },
         },
-      });
+      );
 
       const parsed = JSON.parse((response.text ?? '{}').trim()) as {
         formTitle?: string;

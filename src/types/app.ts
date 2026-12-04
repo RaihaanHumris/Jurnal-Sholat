@@ -7,7 +7,14 @@ export interface PrayerWindow {
   formOptionLabel: string; // Exact choice label expected by Google Form
 }
 
-export type FieldRole = 'date' | 'time' | 'datetime' | 'prayer' | 'static' | 'ignore';
+export type FieldRole =
+  | 'date'
+  | 'time'
+  | 'datetime'
+  | 'prayer'
+  | 'photo_url'
+  | 'static'
+  | 'ignore';
 
 export type GoogleFormFieldType =
   | 'short_text'
@@ -78,6 +85,10 @@ export interface PhotoQueueItem {
   confidence: 'high' | 'medium' | 'low';
   notes: string;
   customValues: Record<string, string>;
+  driveStatus?: 'idle' | 'uploading' | 'uploaded' | 'error';
+  driveFileId?: string;
+  driveFileUrl?: string;
+  driveError?: string;
   prefillUrl?: string;
   errorMessage?: string;
   submittedAt?: string;
@@ -92,6 +103,7 @@ export interface HistoryRecord {
   method: 'auto_submit' | 'prefill_link' | 'local_log';
   status: 'submitted' | 'opened_prefill' | 'saved_local';
   prefillUrl: string;
+  driveFileUrl?: string;
   formTitle: string;
   createdAt: string;
 }

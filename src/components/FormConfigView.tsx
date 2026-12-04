@@ -43,6 +43,7 @@ const ROLE_LABELS: Record<FieldRole, string> = {
   time: 'Jam dari foto',
   datetime: 'Tanggal & Jam gabungan',
   prayer: 'Waktu Sholat (otomatis)',
+  photo_url: 'Link Foto Google Drive (otomatis)',
   static: 'Nilai tetap (mis. Nama)',
   ignore: 'Abaikan kolom ini',
 };
@@ -350,6 +351,15 @@ export function FormConfigView({
         required: true,
         options: ['Subuh', 'Dzuhur', 'Ashar', 'Maghrib', 'Isya'],
       },
+      {
+        id: `preset_photo_${base + 3}`,
+        entryId: 'entry.',
+        label: 'Link Foto (Google Drive)',
+        fieldType: 'short_text',
+        role: 'photo_url',
+        required: false,
+        options: [],
+      },
     ];
     commitConfig({
       ...config,
@@ -358,7 +368,7 @@ export function FormConfigView({
     });
     setStatusBanner({
       tone: 'success',
-      text: '3 kolom standar berhasil dibuat. Tinggal lengkapi angka entry.ID masing-masing.',
+      text: '4 kolom standar (Tanggal, Jam, Waktu Sholat, Link Foto Drive) berhasil dibuat. Tinggal lengkapi angka entry.ID masing-masing.',
     });
     setActiveSection('fields');
   };
@@ -767,7 +777,7 @@ export function FormConfigView({
                   className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  3 Kolom Standar
+                  4 Kolom Standar
                 </button>
               )}
               <button
@@ -781,13 +791,17 @@ export function FormConfigView({
             </div>
           </div>
 
+          <div className="border-b border-slate-100 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600 sm:px-5">
+            Untuk input foto otomatis lewat Google Drive, gunakan pertanyaan bertipe <span className="font-semibold text-slate-800">Jawaban Singkat</span> (mis. "Link Foto") di Google Form lalu pilih peran <span className="font-semibold text-emerald-700">Link Foto Google Drive (otomatis)</span>.
+          </div>
+
           {config.fields.length === 0 ? (
             <div className="space-y-3 px-5 py-10 text-center">
               <p className="text-sm font-semibold text-slate-900">
                 Belum ada kolom yang dipetakan
               </p>
               <p className="mx-auto max-w-sm text-xs text-slate-500">
-                Impor kolom lewat tab <span className="font-semibold">1. Link Form</span> atau ketuk tombol <span className="font-semibold">3 Kolom Standar</span> di atas.
+                Impor kolom lewat tab <span className="font-semibold">1. Link Form</span> atau ketuk tombol <span className="font-semibold">4 Kolom Standar</span> di atas.
               </p>
             </div>
           ) : (

@@ -59,6 +59,7 @@ export function HistoryView({
       'Jam',
       'Waktu Sholat',
       'Nama Foto',
+      'Link Foto Drive',
       'Metode',
       'Form',
       'Waktu Dicatat',
@@ -70,6 +71,7 @@ export function HistoryView({
         r.time,
         r.prayer,
         r.fileName,
+        r.driveFileUrl ?? '',
         r.method === 'auto_submit'
           ? 'Kirim Otomatis'
           : r.method === 'prefill_link'
@@ -262,6 +264,11 @@ export function HistoryView({
                 )
                   ? rec.prefillUrl
                   : '#';
+                const safeDriveHref =
+                  rec.driveFileUrl &&
+                  rec.driveFileUrl.startsWith('https://drive.google.com/')
+                    ? rec.driveFileUrl
+                    : '';
                 return (
                   <div
                     key={rec.id}
@@ -278,7 +285,7 @@ export function HistoryView({
                         {formatDateForOutput(rec.date, 'DD MMMM YYYY')} ·{' '}
                         <span className="truncate">{rec.fileName}</span>
                       </p>
-                      <div className="pt-0.5">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5">
                         {rec.method === 'auto_submit' ? (
                           <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
                             <CheckCircle2 className="h-3.5 w-3.5" />
@@ -294,6 +301,17 @@ export function HistoryView({
                             <ExternalLink className="h-3.5 w-3.5" />
                             Form terisi
                           </span>
+                        )}
+                        {safeDriveHref && (
+                          <a
+                            href={safeDriveHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 underline-offset-2 hover:underline"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            Foto Drive
+                          </a>
                         )}
                       </div>
                     </div>
@@ -354,6 +372,11 @@ export function HistoryView({
                     )
                       ? rec.prefillUrl
                       : '#';
+                    const safeDriveHref =
+                      rec.driveFileUrl &&
+                      rec.driveFileUrl.startsWith('https://drive.google.com/')
+                        ? rec.driveFileUrl
+                        : '';
                     return (
                       <tr key={rec.id} className="hover:bg-slate-50">
                         <td className="px-4 py-2.5 whitespace-nowrap">
@@ -393,6 +416,16 @@ export function HistoryView({
                         </td>
                         <td className="px-4 py-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-2">
+                            {safeDriveHref && (
+                              <a
+                                href={safeDriveHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                              >
+                                Foto Drive
+                              </a>
+                            )}
                             {safeHref !== '#' && (
                               <a
                                 href={safeHref}

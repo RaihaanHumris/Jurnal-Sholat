@@ -162,6 +162,21 @@ function inferFieldRole(
     return 'time';
   }
 
+  if (
+    lower.includes('foto') ||
+    lower.includes('photo') ||
+    lower.includes('gambar') ||
+    lower.includes('bukti') ||
+    lower.includes('lampiran') ||
+    lower.includes('link') ||
+    lower.includes('tautan') ||
+    lower.includes('drive') ||
+    lower.includes('url') ||
+    lower.includes('image')
+  ) {
+    return 'photo_url';
+  }
+
   return 'static';
 }
 
@@ -347,6 +362,14 @@ export function parsePrefilledGoogleFormUrl(
       label = 'Jam / Waktu';
       timeFormat = 'google_time';
       staticValue = '';
+    } else if (
+      /^https?:\/\//i.test(trimmedVal) ||
+      lowerVal.includes('drive.google.com')
+    ) {
+      role = 'photo_url';
+      fieldType = 'short_text';
+      label = 'Link Foto (Google Drive)';
+      staticValue = '';
     } else {
       // Check if value matches a prayer name
       const matchedPrayer = (Object.keys(PRAYER_KEYWORDS) as PrayerName[]).find(
@@ -401,7 +424,10 @@ export function parsePrefilledGoogleFormUrl(
 
 export function buildSubmissionPayload(
   config: FormConfig,
-  item: Pick<PhotoQueueItem, 'date' | 'time' | 'prayer' | 'customValues'>,
+  item: Pick<
+    PhotoQueueItem,
+    'date' | 'time' | 'prayer' | 'customValues' | 'driveFileUrl'
+  >,
 ): {
   postEntries: Record<string, string>;
   prefillUrl: string;
@@ -472,6 +498,17 @@ export function buildSubmissionPayload(
       postEntries[entryId] = prayerLabel;
       prefillParams.set(entryId, prayerLabel);
       previewSummary.push({ label: field.label, entryId, value: prayerLabel });
+    } else if (field.role === 'photo_url') {
+      const photoLink = (item.driveFileUrl ?? '').trim();
+      if (photoLink) {
+        postEntries[entryId] = photoLink;
+        prefillParams.set(entryId, photoLink);
+        previewSummary.push({
+          label: field.label,
+          entryId,
+          value: photoLink,
+        });
+      }
     } else if (field.role === 'static') {
       const val = (item.customValues[field.id] ?? field.staticValue ?? '').trim();
       if (val) {

@@ -6,8 +6,17 @@ import {
   Settings2,
   Upload,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type { FormConfig, HistoryRecord, PhotoQueueItem } from './types/app.ts';
 import { buildSubmissionPayload } from './lib/googleForm.ts';
+import {
+  DriveAuthExpiredError,
+  getDriveAccessToken,
+  initDriveAuth,
+  signInWithGoogleDrive,
+  signOutGoogleDrive,
+  uploadPhotoToGoogleDrive,
+} from './lib/googleDriveAuth.ts';
 import { analyzePrayerPhoto } from './lib/photoExtractor.ts';
 import { detectPrayerFromTime } from './lib/prayerTime.ts';
 import {
@@ -36,12 +45,33 @@ export default function App() {
   const [queue, setQueue] = useState<PhotoQueueItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  // Keep raw File references by item id so user can click "Pindai Ulang"
+  // Google Drive Auth state (access token cached in memory inside googleDriveAuth.ts)
+  const [driveUser, setDriveUser] = useState<User | null>(null);
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [isDriveLoggingIn, setIsDriveLoggingIn] = useState(false);
+  const [driveAuthError, setDriveAuthError] = useState<string | null>(null);
+
+  // Keep raw File references by item id so user can click "Pindai Ulang" or upload to Drive
   const filesMapRef = useRef<Map<string, File>>(new Map());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const configRef = useRef<FormConfig>(config);
   const queueRef = useRef<PhotoQueueItem[]>(queue);
+
+  useEffect(() => {
+    const unsubscribe = initDriveAuth(
+      (user) => {
+        setDriveUser(user);
+        setDriveConnected(true);
+        setDriveAuthError(null);
+      },
+      () => {
+        setDriveUser(null);
+        setDriveConnected(false);
+      },
+    );
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     configRef.current = config;
@@ -139,6 +169,7 @@ export default function App() {
             method: 'auto_submit',
             status: 'submitted',
             prefillUrl,
+            driveFileUrl: item.driveFileUrl,
             formTitle: currentConfig.formTitle,
             createdAt: submittedAt,
           });
@@ -179,6 +210,81 @@ export default function App() {
       }
     },
     [appendHistory, updateItem],
+  );
+
+  const uploadItemFileToDrive = useCallback(
+    async (
+      itemId: string,
+      file: File,
+      meta?: { date?: string; time?: string; prayer?: string },
+    ): Promise<string | undefined> => {
+      if (!getDriveAccessToken()) return undefined;
+      updateItem(itemId, { driveStatus: 'uploading', driveError: undefined });
+      try {
+        const uploaded = await uploadPhotoToGoogleDrive(file, meta);
+        updateItem(itemId, {
+          driveStatus: 'uploaded',
+          driveFileId: uploaded.fileId,
+          driveFileUrl: uploaded.webViewLink,
+          driveError: undefined,
+        });
+        return uploaded.webViewLink;
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          setDriveConnected(false);
+          setDriveAuthError(err.message);
+        }
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengunggah foto ke Google Drive.';
+        updateItem(itemId, {
+          driveStatus: 'error',
+          driveError: message,
+        });
+        return undefined;
+      }
+    },
+    [updateItem],
+  );
+
+  const handleDriveSignIn = useCallback(async () => {
+    setIsDriveLoggingIn(true);
+    setDriveAuthError(null);
+    try {
+      const { user } = await signInWithGoogleDrive();
+      setDriveUser(user);
+      setDriveConnected(true);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal masuk dengan Google Drive.';
+      setDriveAuthError(msg);
+    } finally {
+      setIsDriveLoggingIn(false);
+    }
+  }, []);
+
+  const handleDriveSignOut = useCallback(async () => {
+    await signOutGoogleDrive();
+    setDriveUser(null);
+    setDriveConnected(false);
+    setDriveAuthError(null);
+  }, []);
+
+  const handleUploadItemToDrive = useCallback(
+    async (itemId: string) => {
+      const file = filesMapRef.current.get(itemId);
+      const item = queueRef.current.find((q) => q.id === itemId);
+      if (!file || !item) return;
+      await uploadItemFileToDrive(itemId, file, {
+        date: item.date,
+        time: item.time,
+        prayer: item.prayer,
+      });
+    },
+    [uploadItemFileToDrive],
   );
 
   const runAnalysisForItem = useCallback(
@@ -223,44 +329,58 @@ export default function App() {
 
         updateItem(itemId, nextPatch);
 
+        const baseItem =
+          queueRef.current.find((q) => q.id === itemId) ??
+          options?.initialSnapshot;
+
+        // If Google Drive is connected and photo not yet uploaded, upload automatically first
+        let driveFileUrl = baseItem?.driveFileUrl;
+        if (!driveFileUrl && getDriveAccessToken()) {
+          driveFileUrl = await uploadItemFileToDrive(itemId, file, {
+            date,
+            time,
+            prayer: detected.prayer,
+          });
+        }
+
         const shouldAutoInput =
           (options?.allowAutoInput ?? true) &&
           currentConfig.autoSubmitOnUpload &&
           result.source !== 'none' &&
           Boolean(date && time);
 
-        if (shouldAutoInput) {
-          const baseItem =
-            queueRef.current.find((q) => q.id === itemId) ??
-            options?.initialSnapshot;
-          if (baseItem) {
-            const mergedItem: PhotoQueueItem = { ...baseItem, ...nextPatch };
-            const hasMapped =
-              Boolean(currentConfig.formUrl.trim()) &&
-              currentConfig.fields.some((f) => f.role !== 'ignore');
+        if (shouldAutoInput && baseItem) {
+          const mergedItem: PhotoQueueItem = {
+            ...baseItem,
+            ...nextPatch,
+            driveFileUrl,
+          };
+          const hasMapped =
+            Boolean(currentConfig.formUrl.trim()) &&
+            currentConfig.fields.some((f) => f.role !== 'ignore');
 
-            if (hasMapped) {
-              await submitItemWithSnapshot(mergedItem);
-            } else {
-              const savedAt = new Date().toISOString();
-              updateItem(itemId, {
-                status: 'submitted',
-                submittedAt: savedAt,
-                errorMessage: undefined,
-              });
-              appendHistory({
-                id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                fileName: mergedItem.fileName,
-                date: mergedItem.date,
-                time: mergedItem.time,
-                prayer: mergedItem.prayer,
-                method: 'local_log',
-                status: 'saved_local',
-                prefillUrl: '',
-                formTitle: currentConfig.formTitle || 'Catatan Sholat',
-                createdAt: savedAt,
-              });
-            }
+          if (hasMapped) {
+            await submitItemWithSnapshot(mergedItem);
+          } else {
+            const savedAt = new Date().toISOString();
+            updateItem(itemId, {
+              status: 'submitted',
+              submittedAt: savedAt,
+              errorMessage: undefined,
+            });
+            appendHistory({
+              id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              fileName: mergedItem.fileName,
+              date: mergedItem.date,
+              time: mergedItem.time,
+              prayer: mergedItem.prayer,
+              method: 'local_log',
+              status: 'saved_local',
+              prefillUrl: '',
+              driveFileUrl,
+              formTitle: currentConfig.formTitle || 'Catatan Sholat',
+              createdAt: savedAt,
+            });
           }
         }
       } catch (err) {
@@ -274,7 +394,7 @@ export default function App() {
         });
       }
     },
-    [appendHistory, submitItemWithSnapshot, updateItem],
+    [appendHistory, submitItemWithSnapshot, updateItem, uploadItemFileToDrive],
   );
 
   const handleFilesAdded = useCallback(
@@ -412,6 +532,7 @@ export default function App() {
         method: 'prefill_link',
         status: 'opened_prefill',
         prefillUrl,
+        driveFileUrl: item.driveFileUrl,
         formTitle: configRef.current.formTitle,
         createdAt: new Date().toISOString(),
       });
@@ -438,6 +559,7 @@ export default function App() {
         method: 'local_log',
         status: 'saved_local',
         prefillUrl: '',
+        driveFileUrl: item.driveFileUrl,
         formTitle: configRef.current.formTitle || 'Catatan Sholat',
         createdAt: savedAt,
       });
@@ -628,6 +750,13 @@ export default function App() {
                 config={config}
                 queue={queue}
                 selectedId={selectedId}
+                driveConnected={driveConnected}
+                driveUserEmail={driveUser?.email ?? driveUser?.displayName ?? null}
+                isDriveLoggingIn={isDriveLoggingIn}
+                driveAuthError={driveAuthError}
+                onDriveSignIn={handleDriveSignIn}
+                onDriveSignOut={handleDriveSignOut}
+                onUploadItemToDrive={handleUploadItemToDrive}
                 onSelectId={setSelectedId}
                 onFilesAdded={handleFilesAdded}
                 onUpdateItem={updateItem}
