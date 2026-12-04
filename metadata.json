@@ -1,0 +1,6 @@
+{
+  "name": "CatatSholat — Otomatisasi Input Google Form dari Foto",
+  "description": "Aplikasi web untuk mengekstrak tanggal, jam, dan waktu sholat otomatis dari foto lalu menginputkannya ke Google Form.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
