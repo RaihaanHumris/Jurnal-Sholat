@@ -31,6 +31,7 @@ import {
   parsePrefilledGoogleFormUrl,
 } from '../lib/googleForm.ts';
 import { DEFAULT_PRAYER_WINDOWS } from '../lib/prayerTime.ts';
+import { encodeConfigToShareUrl } from '../lib/storage.ts';
 
 interface FormConfigViewProps {
   config: FormConfig;
@@ -89,6 +90,7 @@ export function FormConfigView({
     () => !config.prefillSourceUrl?.trim(),
   );
   const [copiedViewSource, setCopiedViewSource] = useState(false);
+  const [copiedSyncLink, setCopiedSyncLink] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const savedTimerRef = useRef<number | null>(null);
   const lastPropUrlRef = useRef(config.formUrl);
@@ -174,6 +176,31 @@ export function FormConfigView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ formUrl: targetUrl }),
       });
+
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        const localNorm = normalizeGoogleFormUrl(targetUrl);
+        if (localNorm.valid && localNorm.viewformUrl) {
+          setUrlInput(localNorm.viewformUrl);
+          await persistFixedConfigNow({
+            ...config,
+            formUrl: localNorm.viewformUrl,
+            lastInspectedAt: new Date().toISOString(),
+          });
+          setIsEditingFixedUrl(false);
+          setStatusBanner({
+            tone: 'success',
+            text: 'Link Tetap berhasil disimpan! Gunakan tab Link Pre-Fill di bawah untuk mengimpor dan mengunci Kolom Tetap langsung dari perangkat ini.',
+          });
+          return;
+        }
+        setStatusBanner({
+          tone: 'error',
+          text: localNorm.error || 'Format URL Google Form tidak valid. Gunakan link lengkap docs.google.com/forms/...',
+        });
+        return;
+      }
+
       const data = (await response.json()) as {
         ok?: boolean;
         requiresLogin?: boolean;
@@ -410,6 +437,20 @@ export function FormConfigView({
       window.setTimeout(() => setCopiedViewSource(false), 2000);
     } catch {
       // Ignore if clipboard blocked
+    }
+  };
+
+  const handleCopySyncLink = async () => {
+    try {
+      const shareUrl = encodeConfigToShareUrl(config);
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedSyncLink(true);
+      window.setTimeout(() => setCopiedSyncLink(false), 2400);
+    } catch {
+      setStatusBanner({
+        tone: 'warning',
+        text: 'Gagal menyalin link sinkronisasi dari browser.',
+      });
     }
   };
 
@@ -680,7 +721,7 @@ export function FormConfigView({
                 )}
               </p>
 
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
                 <button
                   type="button"
                   disabled={isInspecting}
@@ -703,6 +744,23 @@ export function FormConfigView({
                   <ExternalLink className="h-4 w-4" />
                   Buka Form
                 </a>
+                <button
+                  type="button"
+                  onClick={() => void handleCopySyncLink()}
+                  className="col-span-2 inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-200 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-50 sm:col-span-1 sm:min-h-[38px] sm:rounded-lg"
+                >
+                  {copiedSyncLink ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      Link Sinkron Tersalin
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Salin Link Sinkron Web ↔ App
+                    </>
+                  )}
+                </button>
               </div>
             </div>
           ) : (

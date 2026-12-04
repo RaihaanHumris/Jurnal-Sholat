@@ -8,7 +8,10 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { FormConfig, HistoryRecord, PhotoQueueItem } from './types/app.ts';
-import { buildSubmissionPayload } from './lib/googleForm.ts';
+import {
+  buildSubmissionPayload,
+  normalizeGoogleFormUrl,
+} from './lib/googleForm.ts';
 import {
   DriveAuthExpiredError,
   getDriveAccessToken,
@@ -21,8 +24,10 @@ import { analyzePrayerPhoto } from './lib/photoExtractor.ts';
 import { detectPrayerFromTime } from './lib/prayerTime.ts';
 import {
   fetchServerFormConfig,
+  loadCachedFormConfig,
   loadFormConfig,
   loadHistory,
+  readConfigFromUrlHash,
   saveFormConfig,
   saveHistory,
   saveServerFormConfig,
@@ -30,6 +35,8 @@ import {
 import { PhotoWorkspace } from './components/PhotoWorkspace.tsx';
 import { FormConfigView } from './components/FormConfigView.tsx';
 import { HistoryView } from './components/HistoryView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 
 type NavTab = 'upload' | 'config' | 'history';
 
@@ -77,10 +84,21 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Hydrate fixed Google Form config from server so link stays permanent across reloads & devices
+  // Hydrate fixed Google Form config from URL hash, server, or CacheStorage
+  // so Link Tetap & Kolom Tetap stay identical between Web and Installed Home-Screen App
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      const hashConfig = readConfigFromUrlHash();
+      if (hashConfig && (hashConfig.formUrl.trim() || hashConfig.fields.length > 0)) {
+        configRef.current = hashConfig;
+        saveFormConfig(hashConfig);
+        setConfig(hashConfig);
+        void saveServerFormConfig(hashConfig);
+        hasHydratedServerConfigRef.current = true;
+        return;
+      }
+
       const serverConfig = await fetchServerFormConfig();
       if (cancelled) return;
       if (serverConfig && (serverConfig.formUrl.trim() || serverConfig.fields.length > 0)) {
@@ -88,7 +106,15 @@ export default function App() {
         saveFormConfig(serverConfig);
         setConfig(serverConfig);
       } else if (configRef.current.formUrl.trim() || configRef.current.fields.length > 0) {
+        saveFormConfig(configRef.current);
         void saveServerFormConfig(configRef.current);
+      } else {
+        const cachedConfig = await loadCachedFormConfig();
+        if (!cancelled && cachedConfig) {
+          configRef.current = cachedConfig;
+          saveFormConfig(cachedConfig);
+          setConfig(cachedConfig);
+        }
       }
       hasHydratedServerConfigRef.current = true;
     })();
@@ -188,6 +214,65 @@ export default function App() {
             entries: postEntries,
           }),
         });
+
+        const contentType = res.headers.get('content-type') ?? '';
+        // If hosted statically without Express backend (HTTP 404 / HTML), fall back to direct Google Form no-cors POST
+        if (!contentType.includes('application/json')) {
+          const normalized = normalizeGoogleFormUrl(currentConfig.formUrl);
+          if (
+            normalized.valid &&
+            normalized.responseUrl &&
+            !currentConfig.requiresLogin &&
+            !currentConfig.hasFileUpload
+          ) {
+            const bodyParams = new URLSearchParams();
+            for (const [k, v] of Object.entries(postEntries)) {
+              bodyParams.append(k, v);
+            }
+            bodyParams.append('fvv', '1');
+            bodyParams.append('pageHistory', '0');
+
+            await fetch(normalized.responseUrl, {
+              method: 'POST',
+              mode: 'no-cors',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+              },
+              body: bodyParams.toString(),
+            });
+
+            const submittedAt = new Date().toISOString();
+            updateItem(item.id, {
+              status: 'submitted',
+              prefillUrl,
+              submittedAt,
+              errorMessage: undefined,
+            });
+            appendHistory({
+              id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              fileName: item.fileName,
+              date: item.date,
+              time: item.time,
+              prayer: item.prayer,
+              method: 'auto_submit',
+              status: 'submitted',
+              prefillUrl,
+              driveFileUrl: item.driveFileUrl,
+              formTitle: currentConfig.formTitle,
+              createdAt: submittedAt,
+            });
+            return;
+          }
+
+          updateItem(item.id, {
+            status: 'needs_login',
+            prefillUrl,
+            errorMessage:
+              'Gunakan tombol "Buka Form Terisi" agar semua kolom langsung terisi di Google Form.',
+          });
+          return;
+        }
+
         const data = (await res.json()) as {
           ok?: boolean;
           submitted?: boolean;
@@ -747,15 +832,18 @@ export default function App() {
               </div>
             </div>
 
-            <div className="border-t border-slate-200 p-4 text-xs text-slate-500">
-              <p className="truncate font-medium text-slate-700">
-                {config.formTitle}
-              </p>
-              <p className="mt-0.5 tabular-nums">
-                {mappedFieldCount > 0
-                  ? `${mappedFieldCount} kolom terhubung`
-                  : 'Belum ada kolom terhubung'}
-              </p>
+            <div className="space-y-3 border-t border-slate-200 p-4 text-xs text-slate-500">
+              <PWAInstallButton variant="sidebar" />
+              <div>
+                <p className="truncate font-medium text-slate-700">
+                  {config.formTitle}
+                </p>
+                <p className="mt-0.5 tabular-nums">
+                  {mappedFieldCount > 0
+                    ? `${mappedFieldCount} kolom terhubung`
+                    : 'Belum ada kolom terhubung'}
+                </p>
+              </div>
             </div>
           </div>
         </aside>
@@ -763,7 +851,7 @@ export default function App() {
         {/* Right Workspace Column */}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Compact Sticky Top Bar (48px mobile / 64px desktop to stay well under 15% mobile sticky cap) */}
-          <header className="sticky top-0 z-20 flex h-12 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-md sm:px-6 lg:h-16 lg:px-8">
+          <header className="sticky top-0 z-20 flex h-12 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-md sm:px-6 lg:h-16 lg:px-8">
             <div className="flex min-w-0 items-center gap-2 text-sm">
               <span className="font-display font-bold tracking-tight text-slate-900 whitespace-nowrap lg:hidden">
                 CatatSholat
@@ -779,17 +867,20 @@ export default function App() {
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('upload');
-                fileInputRef.current?.click();
-              }}
-              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.98] lg:min-h-[40px] lg:px-4"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Unggah Foto
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <PWAInstallButton variant="header" />
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('upload');
+                  fileInputRef.current?.click();
+                }}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.98] lg:min-h-[40px] lg:px-4"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Unggah Foto
+              </button>
+            </div>
           </header>
 
           {/* Main Content Viewport (with bottom padding on mobile for fixed thumb tab bar) */}
@@ -876,6 +967,8 @@ export default function App() {
           })}
         </div>
       </nav>
+
+      <OfflineIndicator />
     </div>
   );
 }
