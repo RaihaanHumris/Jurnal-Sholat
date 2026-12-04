@@ -69,7 +69,44 @@ let initPromise: Promise<{ app: FirebaseApp; auth: Auth; db: Firestore }> | null
   null;
 let hasTestedConnection = false;
 
+const appletConfigModules = import.meta.glob<Record<string, unknown>>(
+  '../../firebase-applet-config.json',
+  { eager: true, import: 'default' },
+);
+
 export function readInlineFirebaseConfig(): FirebaseWebConfig | null {
+  try {
+    const fileCfg = Object.values(appletConfigModules)[0];
+    if (
+      fileCfg &&
+      typeof fileCfg.apiKey === 'string' &&
+      typeof fileCfg.authDomain === 'string' &&
+      typeof fileCfg.projectId === 'string' &&
+      fileCfg.apiKey &&
+      fileCfg.authDomain &&
+      fileCfg.projectId
+    ) {
+      return {
+        apiKey: fileCfg.apiKey,
+        authDomain: fileCfg.authDomain,
+        projectId: fileCfg.projectId,
+        appId: typeof fileCfg.appId === 'string' ? fileCfg.appId : '',
+        storageBucket:
+          typeof fileCfg.storageBucket === 'string' ? fileCfg.storageBucket : '',
+        messagingSenderId:
+          typeof fileCfg.messagingSenderId === 'string'
+            ? fileCfg.messagingSenderId
+            : '',
+        firestoreDatabaseId:
+          typeof fileCfg.firestoreDatabaseId === 'string'
+            ? fileCfg.firestoreDatabaseId
+            : '',
+      };
+    }
+  } catch {
+    // Ignore when firebase-applet-config.json is absent
+  }
+
   try {
     if (
       typeof __FIREBASE_WEB_CONFIG__ !== 'undefined' &&
