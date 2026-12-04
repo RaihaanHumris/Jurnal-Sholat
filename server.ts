@@ -218,18 +218,21 @@ async function createApp() {
       const ai = getGeminiClient();
 
       const prompt = [
-        'Baca stempel tanggal dan jam yang TERLIHAT SECARA VISUAL di dalam foto ini (misalnya watermark Timestamp Camera, GPS Map Camera, OpenCamera, watermark kamera Xiaomi/Samsung/Oppo/Vivo, jam digital masjid, atau status bar HP).',
-        'PENTING: Baca HANYA dari teks yang benar-benar tertulis di dalam gambar. JANGAN menebak tanggal hari ini jika tidak tertulis di gambar.',
-        'Aturan pembacaan tanggal dan jam yang sangat ketat:',
-        '1. rawTimestampText: salin PERSIS seluruh teks tanggal dan jam seperti yang tertulis di foto (termasuk nama hari jika ada, contoh: "Kamis, 03/12/2026 12:15:08" atau "4 Des 2026 04:42"). Isi "" jika tidak ada.',
-        '2. rawDateText: salin PERSIS bagian tanggalnya saja dari foto (contoh: "03/12/2026", "4 Des 2026", "2026-12-03"). Isi "" jika tidak terlihat.',
-        '3. dayOfWeek: nama hari yang terlihat di foto (contoh: "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"). Isi "" jika tidak tertulis.',
-        '4. day (integer 1-31), month (integer 1-12), year (integer 4 digit, misal 2026): ekstrak angka tanggal, bulan, dan tahun PERSIS dari foto. Di Indonesia, format numerik dengan garis miring atau strip seperti 04/12/2026 atau 04-12-2026 menggunakan urutan HARI/BULAN/TAHUN (day=4, month=12, year=2026), BUKAN bulan/hari/tahun, KECUALI nama hari yang tertulis di foto membuktikan sebaliknya. Nama bulan Indonesia: Jan=1, Feb=2, Mar=3, Apr=4, Mei/May=5, Jun=6, Jul=7, Agu/Agt/Aug=8, Sep=9, Okt/Oct=10, Nov=11, Des/Dec=12. Jika tahun hanya 2 digit (mis. 26), ubah ke 2026. Jika tanggal tidak tertulis di foto, isi 0.',
-        '5. date: format YYYY-MM-DD yang sesuai persis dengan year-month-day hasil pembacaan foto (atau "" jika tidak terlihat di foto).',
-        '6. time: format 24 jam HH:MM (contoh "04:42", "12:15", "18:05", konversi AM/PM dengan benar jika 12 jam; atau "" jika tidak terlihat di foto).',
-        '7. foundTimestamp: true jika tanggal atau jam terbaca secara visual dari foto.',
+        'Tugasmu: BACA TANGGAL DAN JAM YANG TERTULIS SECARA VISUAL DI DALAM FOTO INI dengan akurasi 100%.',
+        'Periksa seluruh bagian gambar secara teliti: keempat sudut (kiri atas, kanan atas, kiri bawah, kanan bawah), tepi atas/bawah, kotak watermark GPS Map Camera / Timestamp Camera / NoteCam / OpenCamera, watermark kamera HP (Xiaomi, Samsung, Oppo, Vivo, Realme, Infinix, iPhone), layar jam digital masjid, dan status bar HP.',
+        'ATURAN WAJIB:',
+        '- BACA HANYA teks tanggal dan jam yang BENAR-BENAR TERTULIS di dalam gambar. JANGAN PERNAH mengarang atau menebak tanggal hari ini jika tidak terlihat di foto.',
+        '- Perhatikan setiap digit angka dengan sangat cermat (bedakan 0/8, 1/7, 2/3, 5/6, 6/9).',
+        'Isi field JSON berikut:',
+        '1. rawTimestampText: salin PERSIS apa adanya seluruh teks tanggal, hari, dan jam yang terlihat di foto (contoh: "Kamis, 03/12/2026 12:15:08", "3 Des 2026 04:42 WIB", "2026/11/28 18:04", "12/03/2026 05:30 PM"). Isi "" jika tidak ada.',
+        '2. rawDateText: salin PERSIS bagian tanggalnya saja seperti tertulis di foto (contoh: "03/12/2026", "3 Des 2026", "2026/11/28", "Nov 28, 2026"). Isi "" jika tidak ada tanggal di foto.',
+        '3. dayOfWeek: nama hari yang tertulis di foto jika ada (contoh: "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"). Isi "" jika tidak tertulis.',
+        '4. day (integer 1-31), month (integer 1-12), year (integer 4 digit, misal 2026): angka tanggal, bulan, dan tahun PERSIS dari foto. Untuk format angka XX/YY/ZZZZ atau XX-YY-ZZZZ di Indonesia, angka pertama adalah HARI (day) dan angka kedua adalah BULAN (month), KECUALI jika nama hari di foto membuktikan format bulan/hari/tahun. Nama bulan Indonesia: Jan=1, Feb/Peb=2, Mar=3, Apr=4, Mei/May=5, Jun=6, Jul=7, Agu/Agt/Aug=8, Sep=9, Okt/Oct=10, Nov/Nop=11, Des/Dec=12. Jika tahun 2 digit (mis. 26), ubah ke 2026. Jika tidak tertulis di foto, isi 0.',
+        '5. date: format YYYY-MM-DD yang cocok PERSIS dengan tanggal di dalam foto (atau "" jika tanggal tidak terlihat di foto).',
+        '6. time: format 24 jam HH:MM (contoh "04:42", "12:15", "18:05"; konversi AM/PM dengan benar jika 12 jam; atau "" jika jam tidak terlihat di foto).',
+        '7. foundTimestamp: true jika tanggal ATAU jam terlihat di dalam foto.',
         '8. confidence: "high" jika terbaca jelas, "medium" jika agak buram/sebagian, "low" jika tidak ditemukan.',
-        '9. notes: keterangan singkat 1 kalimat dalam Bahasa Indonesia (contoh: "Tanggal 03/12/2026 dan jam 12:15 dibaca dari watermark kanan bawah").',
+        '9. notes: keterangan singkat 1 kalimat Bahasa Indonesia mengenai posisi stempel yang dibaca (contoh: "Tanggal 28/11/2026 dan jam 12:15 dibaca dari watermark kanan bawah foto.").',
       ].join('\n');
 
       const response = await ai.models.generateContent({
@@ -246,6 +249,7 @@ async function createApp() {
           ],
         },
         config: {
+          temperature: 0,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -294,16 +298,60 @@ async function createApp() {
         notes?: string;
       };
 
-      const parseWeekdayIndex = (raw: string): number | null => {
-        const s = raw.toLowerCase().trim();
-        if (!s) return null;
-        if (s.startsWith('min') || s.startsWith('ahad') || s.startsWith('sun')) return 0;
-        if (s.startsWith('sen') || s.startsWith('mon')) return 1;
-        if (s.startsWith('sel') || s.startsWith('tue')) return 2;
-        if (s.startsWith('rab') || s.startsWith('wed')) return 3;
-        if (s.startsWith('kam') || s.startsWith('thu')) return 4;
-        if (s.startsWith('jum') || s.startsWith('fri')) return 5;
-        if (s.startsWith('sab') || s.startsWith('sat')) return 6;
+      const MONTH_MAP: Record<string, number> = {
+        jan: 1,
+        januari: 1,
+        january: 1,
+        feb: 2,
+        peb: 2,
+        februari: 2,
+        pebruari: 2,
+        february: 2,
+        mar: 3,
+        maret: 3,
+        march: 3,
+        apr: 4,
+        april: 4,
+        mei: 5,
+        may: 5,
+        jun: 6,
+        juni: 6,
+        june: 6,
+        jul: 7,
+        juli: 7,
+        july: 7,
+        agu: 8,
+        agt: 8,
+        aug: 8,
+        agustus: 8,
+        august: 8,
+        sep: 9,
+        sept: 9,
+        september: 9,
+        okt: 10,
+        oct: 10,
+        oktober: 10,
+        october: 10,
+        nov: 11,
+        nop: 11,
+        november: 11,
+        nopember: 11,
+        des: 12,
+        dec: 12,
+        desember: 12,
+        december: 12,
+      };
+
+      const parseWeekdayFromText = (raw: string): number | null => {
+        const s = raw.toLowerCase();
+        if (!s.trim()) return null;
+        if (/\b(minggu|ahad|min|sunday|sun)\b/.test(s)) return 0;
+        if (/\b(senin|sen|monday|mon)\b/.test(s)) return 1;
+        if (/\b(selasa|sel|tuesday|tue|tues)\b/.test(s)) return 2;
+        if (/\b(rabu|rab|wednesday|wed)\b/.test(s)) return 3;
+        if (/\b(kamis|kam|thursday|thu|thur|thurs)\b/.test(s)) return 4;
+        if (/\b(jumat|jum'at|jum’at|jum|friday|fri)\b/.test(s)) return 5;
+        if (/\b(sabtu|sab|saturday|sat)\b/.test(s)) return 6;
         return null;
       };
 
@@ -320,48 +368,143 @@ async function createApp() {
       const formatIso = (y: number, m: number, d: number): string =>
         `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
-      let year = typeof extracted.year === 'number' ? Math.trunc(extracted.year) : 0;
-      let month = typeof extracted.month === 'number' ? Math.trunc(extracted.month) : 0;
-      let day = typeof extracted.day === 'number' ? Math.trunc(extracted.day) : 0;
-      if (year > 0 && year < 100) year += 2000;
+      const normalizeYear = (yr: number): number => (yr > 0 && yr < 100 ? yr + 2000 : yr);
 
-      // Fallback parse from extracted.date if numeric fields missing
+      const rawDateText =
+        typeof extracted.rawDateText === 'string' ? extracted.rawDateText.trim() : '';
+      const rawTimestampText =
+        typeof extracted.rawTimestampText === 'string'
+          ? extracted.rawTimestampText.trim()
+          : '';
+      const combinedRawText = `${rawDateText} ${rawTimestampText}`.trim();
+
+      const weekdayIdx =
+        parseWeekdayFromText(
+          typeof extracted.dayOfWeek === 'string' ? extracted.dayOfWeek : '',
+        ) ?? parseWeekdayFromText(combinedRawText);
+
+      const parseDateFromRawString = (
+        text: string,
+      ): { year: number; month: number; day: number; ambiguousDm: boolean } | null => {
+        if (!text) return null;
+
+        // 1. Named month: "3 Des 2026" / "03 Desember 2026" / "03-Des-26"
+        const dmyNamed =
+          /\b(\d{1,2})[\s./-]+([a-zA-Z]{3,10})\.?[\s,./-]+(\d{2,4})\b/.exec(text);
+        if (dmyNamed) {
+          const d = Number(dmyNamed[1]);
+          const m = MONTH_MAP[dmyNamed[2].toLowerCase()];
+          const y = normalizeYear(Number(dmyNamed[3]));
+          if (m && isValidCalendarDate(y, m, d)) {
+            return { year: y, month: m, day: d, ambiguousDm: false };
+          }
+        }
+
+        // 2. Named month: "Dec 3, 2026" / "Desember 03 2026"
+        const mdyNamed =
+          /\b([a-zA-Z]{3,10})\.?\s+(\d{1,2})(?:st|nd|rd|th)?[\s,]+(\d{2,4})\b/.exec(
+            text,
+          );
+        if (mdyNamed) {
+          const m = MONTH_MAP[mdyNamed[1].toLowerCase()];
+          const d = Number(mdyNamed[2]);
+          const y = normalizeYear(Number(mdyNamed[3]));
+          if (m && isValidCalendarDate(y, m, d)) {
+            return { year: y, month: m, day: d, ambiguousDm: false };
+          }
+        }
+
+        // 3. Year-first numeric: "2026-12-03" / "2026/12/03" / "2026.12.03"
+        const ymdNumeric = /\b(20\d{2})[./-](\d{1,2})[./-](\d{1,2})\b/.exec(text);
+        if (ymdNumeric) {
+          const y = Number(ymdNumeric[1]);
+          const m = Number(ymdNumeric[2]);
+          const d = Number(ymdNumeric[3]);
+          if (isValidCalendarDate(y, m, d)) {
+            return { year: y, month: m, day: d, ambiguousDm: false };
+          }
+        }
+
+        // 4. Day/Month/Year numeric (Indonesian standard): "03/12/2026" / "3-12-26" / "03.12.2026"
+        const dmyNumeric = /\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b/.exec(text);
+        if (dmyNumeric) {
+          const first = Number(dmyNumeric[1]);
+          const second = Number(dmyNumeric[2]);
+          const y = normalizeYear(Number(dmyNumeric[3]));
+          if (isValidCalendarDate(y, second, first)) {
+            return {
+              year: y,
+              month: second,
+              day: first,
+              ambiguousDm: first <= 12 && second <= 12 && first !== second,
+            };
+          }
+          if (isValidCalendarDate(y, first, second)) {
+            return { year: y, month: first, day: second, ambiguousDm: false };
+          }
+        }
+
+        // 5. Named month without year: "3 Des" / "03 Desember" (e.g., status bar or mosque clock)
+        const dmNamedNoYear = /\b(\d{1,2})\s+([a-zA-Z]{3,10})\b/.exec(text);
+        if (dmNamedNoYear) {
+          const d = Number(dmNamedNoYear[1]);
+          const m = MONTH_MAP[dmNamedNoYear[2].toLowerCase()];
+          if (m) {
+            const currentYear = new Date().getFullYear();
+            const candidateYears = [currentYear, currentYear - 1, currentYear + 1];
+            if (weekdayIdx !== null) {
+              const matchedYear = candidateYears.find(
+                (cy) =>
+                  isValidCalendarDate(cy, m, d) &&
+                  new Date(Date.UTC(cy, m - 1, d)).getUTCDay() === weekdayIdx,
+              );
+              if (matchedYear) {
+                return { year: matchedYear, month: m, day: d, ambiguousDm: false };
+              }
+            }
+            if (isValidCalendarDate(currentYear, m, d)) {
+              return { year: currentYear, month: m, day: d, ambiguousDm: false };
+            }
+          }
+        }
+
+        return null;
+      };
+
+      // Priority 1: Deterministic parse directly from printed rawDateText / rawTimestampText
+      const parsedFromRaw =
+        parseDateFromRawString(rawDateText) ??
+        parseDateFromRawString(rawTimestampText);
+
+      let year = parsedFromRaw?.year ?? 0;
+      let month = parsedFromRaw?.month ?? 0;
+      let day = parsedFromRaw?.day ?? 0;
+      let canSwapByWeekday = parsedFromRaw ? parsedFromRaw.ambiguousDm : true;
+
+      // Priority 2: Numeric day/month/year fields from Gemini
+      if (!isValidCalendarDate(year, month, day)) {
+        year = normalizeYear(
+          typeof extracted.year === 'number' ? Math.trunc(extracted.year) : 0,
+        );
+        month = typeof extracted.month === 'number' ? Math.trunc(extracted.month) : 0;
+        day = typeof extracted.day === 'number' ? Math.trunc(extracted.day) : 0;
+        canSwapByWeekday = true;
+      }
+
+      // Priority 3: Fallback parse from extracted.date ISO string
       if (!isValidCalendarDate(year, month, day) && typeof extracted.date === 'string') {
         const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(extracted.date.trim());
         if (m) {
           year = Number(m[1]);
           month = Number(m[2]);
           day = Number(m[3]);
+          canSwapByWeekday = true;
         }
       }
 
-      // If rawDateText is explicitly DD/MM/YYYY or DD-MM-YYYY (without month word), prefer Indonesian DD/MM order
-      const rawDateText =
-        typeof extracted.rawDateText === 'string' ? extracted.rawDateText.trim() : '';
-      const numericSlashMatch = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/.exec(
-        rawDateText,
-      );
-      if (numericSlashMatch) {
-        const first = Number(numericSlashMatch[1]);
-        const second = Number(numericSlashMatch[2]);
-        let yr = Number(numericSlashMatch[3]);
-        if (yr < 100) yr += 2000;
-        if (isValidCalendarDate(yr, second, first)) {
-          year = yr;
-          month = second;
-          day = first;
-        } else if (isValidCalendarDate(yr, first, second)) {
-          year = yr;
-          month = first;
-          day = second;
-        }
-      }
-
-      // Cross-verify against printed dayOfWeek if both day and month <= 12
-      const weekdayIdx = parseWeekdayIndex(
-        typeof extracted.dayOfWeek === 'string' ? extracted.dayOfWeek : '',
-      );
+      // Cross-verify against printed dayOfWeek if ambiguous DD/MM vs MM/DD
       if (
+        canSwapByWeekday &&
         weekdayIdx !== null &&
         isValidCalendarDate(year, month, day) &&
         day <= 12 &&
@@ -383,15 +526,27 @@ async function createApp() {
         ? formatIso(year, month, day)
         : '';
 
+      const parseTimeToHHMM = (raw: string): string => {
+        if (!raw) return '';
+        const match =
+          /\b(\d{1,2})[:.](\d{2})(?:[:.]\d{2})?\s*(am|pm)?\b/i.exec(raw.trim());
+        if (!match) return '';
+        let hh = Number(match[1]);
+        const mm = Number(match[2]);
+        const meridiem = match[3]?.toLowerCase();
+        if (mm < 0 || mm > 59) return '';
+        if (meridiem === 'pm' && hh >= 1 && hh <= 11) {
+          hh += 12;
+        } else if (meridiem === 'am' && hh === 12) {
+          hh = 0;
+        }
+        if (hh < 0 || hh > 23) return '';
+        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+      };
+
       const cleanTime =
-        typeof extracted.time === 'string' &&
-        /^\d{1,2}:\d{2}$/.test(extracted.time.trim())
-          ? extracted.time
-              .trim()
-              .split(':')
-              .map((p) => p.padStart(2, '0'))
-              .join(':')
-          : '';
+        parseTimeToHHMM(typeof extracted.time === 'string' ? extracted.time : '') ||
+        parseTimeToHHMM(rawTimestampText);
 
       const confidence =
         extracted.confidence === 'high' ||
@@ -404,15 +559,10 @@ async function createApp() {
 
       res.json({
         ok: true,
-        foundTimestamp: Boolean(
-          extracted.foundTimestamp && (cleanDate || cleanTime),
-        ),
+        foundTimestamp: Boolean(cleanDate || cleanTime),
         date: cleanDate,
         time: cleanTime,
-        rawTimestampText:
-          typeof extracted.rawTimestampText === 'string'
-            ? extracted.rawTimestampText.trim()
-            : rawDateText,
+        rawTimestampText: rawTimestampText || rawDateText,
         confidence,
         notes:
           typeof extracted.notes === 'string' && extracted.notes.trim()

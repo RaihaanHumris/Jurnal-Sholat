@@ -9,11 +9,7 @@ import {
 import type { FormConfig, HistoryRecord, PhotoQueueItem } from './types/app.ts';
 import { buildSubmissionPayload } from './lib/googleForm.ts';
 import { analyzePrayerPhoto } from './lib/photoExtractor.ts';
-import {
-  detectPrayerFromTime,
-  getCurrentHHMM,
-  getTodayIsoDate,
-} from './lib/prayerTime.ts';
+import { detectPrayerFromTime } from './lib/prayerTime.ts';
 import {
   loadFormConfig,
   loadHistory,
@@ -197,9 +193,15 @@ export default function App() {
         const result = await analyzePrayerPhoto(file);
         const currentConfig = configRef.current;
 
-        const date = result.date || getTodayIsoDate();
-        const time = result.time || getCurrentHHMM();
-        const detected = detectPrayerFromTime(time, currentConfig.prayerWindows);
+        const date = result.date;
+        const time = result.time;
+        const detected = time
+          ? detectPrayerFromTime(time, currentConfig.prayerWindows)
+          : { prayer: 'Dzuhur' as const, matchedExactWindow: true };
+
+        const missingParts: string[] = [];
+        if (!date) missingParts.push('tanggal');
+        if (!time) missingParts.push('jam');
 
         const nextPatch: Partial<PhotoQueueItem> = {
           status: 'ready',
@@ -209,10 +211,14 @@ export default function App() {
           rawTimestampText: result.rawTimestampText,
           source: result.source,
           confidence: result.confidence,
-          notes: detected.matchedExactWindow
-            ? result.notes
-            : `${result.notes} Jam ${time} di luar rentang standar; silakan cek pilihan waktu sholat.`,
-          errorMessage: undefined,
+          notes:
+            !time || detected.matchedExactWindow
+              ? result.notes
+              : `${result.notes} Jam ${time} di luar rentang standar; silakan cek pilihan waktu sholat.`,
+          errorMessage:
+            missingParts.length > 0
+              ? `Tidak menemukan ${missingParts.join(' & ')} di dalam foto. Silakan lengkapi manual atau ketuk Pindai Ulang.`
+              : undefined,
         };
 
         updateItem(itemId, nextPatch);
@@ -220,7 +226,8 @@ export default function App() {
         const shouldAutoInput =
           (options?.allowAutoInput ?? true) &&
           currentConfig.autoSubmitOnUpload &&
-          result.source !== 'none';
+          result.source !== 'none' &&
+          Boolean(date && time);
 
         if (shouldAutoInput) {
           const baseItem =
@@ -277,13 +284,6 @@ export default function App() {
       );
       if (files.length === 0) return;
 
-      const defaultDate = getTodayIsoDate();
-      const defaultTime = getCurrentHHMM();
-      const defaultPrayer = detectPrayerFromTime(
-        defaultTime,
-        configRef.current.prayerWindows,
-      ).prayer;
-
       const created: PhotoQueueItem[] = files.map((file) => {
         const id = `photo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
         filesMapRef.current.set(id, file);
@@ -294,9 +294,9 @@ export default function App() {
           mimeType: file.type || 'image/jpeg',
           fileSize: file.size,
           status: 'analyzing',
-          date: defaultDate,
-          time: defaultTime,
-          prayer: defaultPrayer,
+          date: '',
+          time: '',
+          prayer: 'Dzuhur',
           rawTimestampText: '',
           source: 'none',
           confidence: 'low',

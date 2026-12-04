@@ -533,14 +533,27 @@ export function PhotoWorkspace({
                   <input
                     id="extracted-date"
                     type="date"
+                    disabled={activeItem.status === 'analyzing'}
                     value={activeItem.date}
                     onChange={(e) => handleDateChange(activeItem, e.target.value)}
-                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15 sm:rounded-lg sm:text-sm"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15 disabled:bg-slate-50 disabled:text-slate-400 sm:rounded-lg sm:text-sm"
                   />
-                  {activeItem.date && (
+                  {activeItem.status === 'analyzing' ? (
+                    <p className="text-xs text-slate-500">
+                      Membaca tanggal dari dalam foto...
+                    </p>
+                  ) : activeItem.date ? (
                     <div className="space-y-1.5">
                       <p className="text-xs font-medium text-slate-600">
                         {formatDateForOutput(activeItem.date, 'DD MMMM YYYY')}
+                        <span className="ml-1.5 font-normal text-slate-400">
+                          ·{' '}
+                          {activeItem.source === 'photo_watermark'
+                            ? 'Otomatis dari foto'
+                            : activeItem.source === 'exif'
+                              ? 'Dari EXIF asli foto'
+                              : 'Diubah manual'}
+                        </span>
                       </p>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
@@ -583,6 +596,10 @@ export function PhotoWorkspace({
                         })()}
                       </div>
                     </div>
+                  ) : (
+                    <p className="text-xs text-amber-700">
+                      Tanggal belum terlihat di foto — pilih manual atau ketuk Pindai Ulang.
+                    </p>
                   )}
                 </div>
 

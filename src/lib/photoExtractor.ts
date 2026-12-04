@@ -27,13 +27,8 @@ async function readExifDateTime(
   file: File,
 ): Promise<{ date: string; time: string } | null> {
   try {
-    const parsed = await exifr.parse(file, [
-      'DateTimeOriginal',
-      'CreateDate',
-      'ModifyDate',
-    ]);
-    const rawDate =
-      parsed?.DateTimeOriginal ?? parsed?.CreateDate ?? parsed?.ModifyDate;
+    const parsed = await exifr.parse(file, ['DateTimeOriginal', 'CreateDate']);
+    const rawDate = parsed?.DateTimeOriginal ?? parsed?.CreateDate;
     if (rawDate instanceof Date && !Number.isNaN(rawDate.getTime())) {
       return formatDateParts(rawDate);
     }
@@ -46,9 +41,9 @@ async function readExifDateTime(
 async function prepareImageBase64(
   file: File,
 ): Promise<{ base64: string; mimeType: string }> {
-  const maxDimension = 2048;
+  const maxDimension = 2560;
 
-  // Compress large raster images via canvas to keep timestamps sharp while staying fast
+  // Preserve crisp corner watermarks while fixing EXIF orientation via canvas
   if (
     file.type === 'image/jpeg' ||
     file.type === 'image/png' ||
@@ -78,7 +73,7 @@ async function prepareImageBase64(
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
         const base64 = dataUrl.split(',')[1] ?? '';
         if (base64) {
           return { base64, mimeType: 'image/jpeg' };
@@ -136,15 +131,23 @@ export async function analyzePrayerPhoto(
     throw new Error(data.error || 'Gagal membaca stempel waktu dari foto.');
   }
 
-  // Prefer visual timestamp read from photo; fall back to EXIF if watermark missing
+  // Prefer visual timestamp read strictly from the photo; only fall back to EXIF for missing parts
   if (data.foundTimestamp && (data.date || data.time)) {
+    const resolvedDate = data.date || exifInfo?.date || '';
+    const resolvedTime = data.time || exifInfo?.time || '';
+    const extraNotes =
+      !data.date && exifInfo?.date
+        ? ' Tanggal tidak tertulis di foto sehingga diambil dari EXIF asli kamera.'
+        : !data.date
+          ? ' Tanggal tidak terlihat di dalam foto.'
+          : '';
     return {
-      date: data.date || exifInfo?.date || '',
-      time: data.time || exifInfo?.time || '',
+      date: resolvedDate,
+      time: resolvedTime,
       rawTimestampText: data.rawTimestampText || '',
       source: 'photo_watermark',
       confidence: data.confidence || 'high',
-      notes: data.notes || 'Tanggal dan jam dibaca dari foto.',
+      notes: `${data.notes || 'Tanggal dan jam dibaca dari foto.'}${extraNotes}`.trim(),
     };
   }
 
