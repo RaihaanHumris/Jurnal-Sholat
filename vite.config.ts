@@ -61,6 +61,11 @@ export default defineConfig(() => {
             process.env.FIREBASE_MESSAGING_SENDER_ID ||
             fileFirebaseCfg.messagingSenderId ||
             '',
+          firestoreDatabaseId:
+            process.env.VITE_FIREBASE_DATABASE_ID ||
+            process.env.FIREBASE_DATABASE_ID ||
+            fileFirebaseCfg.firestoreDatabaseId ||
+            '',
         }
       : null;
 
@@ -110,6 +115,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           clientsClaim: true,
           skipWaiting: true,
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//],

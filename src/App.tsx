@@ -20,6 +20,14 @@ import {
   signOutGoogleDrive,
   uploadPhotoToGoogleDrive,
 } from './lib/googleDriveAuth.ts';
+import {
+  addCloudHistoryRecord,
+  deleteCloudHistoryRecord,
+  ensureUserProfile,
+  loadCloudFormConfig,
+  saveCloudFormConfig,
+  subscribeCloudHistory,
+} from './lib/firebase.ts';
 import { analyzePrayerPhoto } from './lib/photoExtractor.ts';
 import { detectPrayerFromTime } from './lib/prayerTime.ts';
 import {
@@ -54,7 +62,8 @@ export default function App() {
   const [queue, setQueue] = useState<PhotoQueueItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  // Google Drive Auth state (access token cached in memory inside googleDriveAuth.ts)
+  // Firebase Auth & Google Drive state (Drive access token stays in memory inside googleDriveAuth.ts)
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [driveUser, setDriveUser] = useState<User | null>(null);
   const [driveConnected, setDriveConnected] = useState(false);
   const [isDriveLoggingIn, setIsDriveLoggingIn] = useState(false);
@@ -66,6 +75,7 @@ export default function App() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const configRef = useRef<FormConfig>(config);
   const queueRef = useRef<PhotoQueueItem[]>(queue);
+  const firebaseUserRef = useRef<User | null>(null);
   const hasHydratedServerConfigRef = useRef(false);
   const serverSyncTimerRef = useRef<number | null>(null);
 
@@ -80,9 +90,74 @@ export default function App() {
         setDriveUser(null);
         setDriveConnected(false);
       },
+      (user) => {
+        firebaseUserRef.current = user;
+        setFirebaseUser(user);
+      },
     );
     return unsubscribe;
   }, []);
+
+  // Sync Link Tetap, Kolom Tetap, and Riwayat with Cloud Firestore when signed in
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return;
+    let cancelled = false;
+    let unsubscribeHistory: (() => void) | null = null;
+
+    void (async () => {
+      try {
+        await ensureUserProfile(firebaseUser);
+        if (cancelled) return;
+
+        const cloudConfig = await loadCloudFormConfig(firebaseUser.uid);
+        if (cancelled) return;
+        if (
+          cloudConfig &&
+          (cloudConfig.formUrl.trim() || cloudConfig.fields.length > 0)
+        ) {
+          configRef.current = cloudConfig;
+          saveFormConfig(cloudConfig);
+          setConfig(cloudConfig);
+          void saveServerFormConfig(cloudConfig);
+        } else if (
+          configRef.current.formUrl.trim() ||
+          configRef.current.fields.length > 0
+        ) {
+          void saveCloudFormConfig(firebaseUser, configRef.current).catch(
+            (err) => console.error('Cloud config sync error:', err),
+          );
+        }
+
+        if (cancelled) return;
+        unsubscribeHistory = subscribeCloudHistory(
+          firebaseUser.uid,
+          (cloudRecords) => {
+            if (cancelled) return;
+            setHistory((prev) => {
+              const merged = new Map<string, HistoryRecord>();
+              for (const rec of cloudRecords) merged.set(rec.id, rec);
+              for (const rec of prev) {
+                if (!merged.has(rec.id)) merged.set(rec.id, rec);
+              }
+              return Array.from(merged.values()).sort((a, b) =>
+                b.createdAt.localeCompare(a.createdAt),
+              );
+            });
+          },
+          (err) => {
+            console.error('Cloud history sync error:', err);
+          },
+        );
+      } catch (err) {
+        console.error('Firebase sync initialization error:', err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      unsubscribeHistory?.();
+    };
+  }, [firebaseUser]);
 
   // Hydrate fixed Google Form config from URL hash, server, or CacheStorage
   // so Link Tetap & Kolom Tetap stay identical between Web and Installed Home-Screen App
@@ -132,6 +207,12 @@ export default function App() {
     }
     serverSyncTimerRef.current = window.setTimeout(() => {
       void saveServerFormConfig(configRef.current);
+      if (firebaseUserRef.current?.emailVerified) {
+        void saveCloudFormConfig(
+          firebaseUserRef.current,
+          configRef.current,
+        ).catch((err) => console.error('Cloud config save error:', err));
+      }
     }, 300);
     return () => {
       if (serverSyncTimerRef.current) {
@@ -146,7 +227,16 @@ export default function App() {
       setConfig(next);
       saveFormConfig(next);
       hasHydratedServerConfigRef.current = true;
-      return saveServerFormConfig(next);
+      const serverOk = await saveServerFormConfig(next);
+      if (firebaseUserRef.current?.emailVerified) {
+        try {
+          await saveCloudFormConfig(firebaseUserRef.current, next);
+          return true;
+        } catch (err) {
+          console.error('Cloud config save error:', err);
+        }
+      }
+      return serverOk;
     },
     [],
   );
@@ -170,6 +260,11 @@ export default function App() {
 
   const appendHistory = useCallback((record: HistoryRecord) => {
     setHistory((prev) => [record, ...prev]);
+    if (firebaseUserRef.current?.emailVerified) {
+      void addCloudHistoryRecord(firebaseUserRef.current, record).catch((err) =>
+        console.error('Cloud history save error:', err),
+      );
+    }
   }, []);
 
   const updateItem = useCallback(
@@ -385,6 +480,8 @@ export default function App() {
     setDriveAuthError(null);
     try {
       const { user } = await signInWithGoogleDrive();
+      firebaseUserRef.current = user;
+      setFirebaseUser(user);
       setDriveUser(user);
       setDriveConnected(true);
     } catch (err) {
@@ -400,6 +497,8 @@ export default function App() {
 
   const handleDriveSignOut = useCallback(async () => {
     await signOutGoogleDrive();
+    firebaseUserRef.current = null;
+    setFirebaseUser(null);
     setDriveUser(null);
     setDriveConnected(false);
     setDriveAuthError(null);
@@ -627,14 +726,29 @@ export default function App() {
 
   const handleDeleteHistoryRecord = useCallback((id: string) => {
     setHistory((prev) => prev.filter((rec) => rec.id !== id));
+    if (firebaseUserRef.current?.emailVerified) {
+      void deleteCloudHistoryRecord(firebaseUserRef.current, id).catch((err) =>
+        console.error('Cloud history delete error:', err),
+      );
+    }
   }, []);
 
   const handleClearFormSubmittedHistory = useCallback(() => {
-    setHistory((prev) =>
-      prev.filter(
+    setHistory((prev) => {
+      if (firebaseUserRef.current?.emailVerified) {
+        const currentUser = firebaseUserRef.current;
+        for (const rec of prev) {
+          if (rec.method === 'auto_submit' || rec.method === 'prefill_link') {
+            void deleteCloudHistoryRecord(currentUser, rec.id).catch((err) =>
+              console.error('Cloud history delete error:', err),
+            );
+          }
+        }
+      }
+      return prev.filter(
         (rec) => rec.method !== 'auto_submit' && rec.method !== 'prefill_link',
-      ),
-    );
+      );
+    });
   }, []);
 
   const handleSubmitItem = useCallback(

@@ -1,0 +1,227 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile root document acting as the relational Master Gate for user configs and prayer history.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google account.",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Private email address of the authenticated user.",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        }
+      },
+      "required": ["ownerId", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "UserFormConfig": {
+      "title": "UserFormConfig",
+      "description": "User's persistent fixed Google Form link, locked field mappings, and prayer time windows synced across Web and installed PWA.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the config owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "formUrl": {
+          "type": "string",
+          "description": "Fixed Google Form URL.",
+          "maxLength": 2048
+        },
+        "formTitle": {
+          "type": "string",
+          "description": "Human-readable title of the Google Form.",
+          "maxLength": 200
+        },
+        "requiresLogin": {
+          "type": "boolean",
+          "description": "Whether the Google Form requires sign-in."
+        },
+        "hasFileUpload": {
+          "type": "boolean",
+          "description": "Whether the Google Form includes a native file upload question."
+        },
+        "autoSubmitOnUpload": {
+          "type": "boolean",
+          "description": "Whether uploaded photos auto-submit to the Google Form."
+        },
+        "fields": {
+          "type": "array",
+          "description": "Bounded list (max 50) of mapped Google Form entry fields."
+        },
+        "prayerWindows": {
+          "type": "array",
+          "description": "Bounded list (max 10) of daily prayer time windows."
+        },
+        "lastInspectedAt": {
+          "type": "string",
+          "description": "Optional ISO timestamp of the last form inspection.",
+          "maxLength": 64
+        },
+        "prefillSourceUrl": {
+          "type": "string",
+          "description": "Optional saved Google Form pre-fill template URL.",
+          "maxLength": 4096
+        },
+        "fieldsLocked": {
+          "type": "boolean",
+          "description": "Optional lock flag protecting fixed field mappings."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "formUrl",
+        "formTitle",
+        "requiresLogin",
+        "hasFileUpload",
+        "autoSubmitOnUpload",
+        "fields",
+        "prayerWindows",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrayerHistoryRecord": {
+      "title": "PrayerHistoryRecord",
+      "description": "Single recorded prayer submission log entry synced per user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Uploaded photo file name.",
+          "maxLength": 255
+        },
+        "date": {
+          "type": "string",
+          "description": "Detected prayer date in YYYY-MM-DD format.",
+          "maxLength": 20,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
+        },
+        "time": {
+          "type": "string",
+          "description": "Detected prayer time in HH:MM 24-hour format.",
+          "maxLength": 10,
+          "pattern": "^(\\d{2}:\\d{2})?$"
+        },
+        "prayer": {
+          "type": "string",
+          "enum": ["Subuh", "Dzuhur", "Ashar", "Maghrib", "Isya"],
+          "description": "Detected or selected prayer name.",
+          "maxLength": 20
+        },
+        "method": {
+          "type": "string",
+          "enum": ["auto_submit", "prefill_link", "local_log"],
+          "description": "How the record was submitted or saved.",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["submitted", "opened_prefill", "saved_local"],
+          "description": "Terminal submission status.",
+          "maxLength": 32
+        },
+        "prefillUrl": {
+          "type": "string",
+          "description": "Pre-filled Google Form URL for this record.",
+          "maxLength": 4096
+        },
+        "driveFileUrl": {
+          "type": "string",
+          "description": "Optional Google Drive webViewLink of the uploaded photo.",
+          "maxLength": 2048
+        },
+        "formTitle": {
+          "type": "string",
+          "description": "Title of the target Google Form.",
+          "maxLength": 200
+        },
+        "recordedAt": {
+          "type": "string",
+          "description": "ISO timestamp when the entry was logged.",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "fileName",
+        "date",
+        "time",
+        "prayer",
+        "method",
+        "status",
+        "prefillUrl",
+        "formTitle",
+        "recordedAt",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user profile documents (Master Gate parent for configs and history)."
+    },
+    "/users/{userId}/configs/{configId}": {
+      "schema": {
+        "$ref": "#/entities/UserFormConfig"
+      },
+      "description": "User's fixed Google Form URL, locked column mappings, and prayer time windows."
+    },
+    "/users/{userId}/history/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/PrayerHistoryRecord"
+      },
+      "description": "User's prayer photo submission history records."
+    }
+  }
+}

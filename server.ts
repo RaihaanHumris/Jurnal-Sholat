@@ -349,6 +349,10 @@ async function createApp() {
       process.env.FIREBASE_MESSAGING_SENDER_ID ||
       fileCfg.messagingSenderId ||
       '';
+    const firestoreDatabaseId =
+      process.env.FIREBASE_DATABASE_ID ||
+      fileCfg.firestoreDatabaseId ||
+      '';
 
     if (!apiKey || !authDomain || !projectId) {
       res.status(503).json({
@@ -368,6 +372,7 @@ async function createApp() {
         appId,
         storageBucket,
         messagingSenderId,
+        firestoreDatabaseId,
       },
     });
   });

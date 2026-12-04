@@ -1,24 +1,12 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   browserPopupRedirectResolver,
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   type Auth,
   type User,
 } from 'firebase/auth';
-
-interface FirebaseWebConfig {
-  apiKey: string;
-  authDomain: string;
-  projectId: string;
-  appId?: string;
-  storageBucket?: string;
-  messagingSenderId?: string;
-}
-
-declare const __FIREBASE_WEB_CONFIG__: FirebaseWebConfig | null | undefined;
+import { getFirebaseAuthInstance, getSyncFirebaseAuth } from './firebase.ts';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
 
@@ -32,97 +20,6 @@ provider.setCustomParameters({ prompt: 'select_account' });
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let cachedFolderId: string | null = null;
-let cachedAuth: Auth | null = null;
-let authInstancePromise: Promise<Auth> | null = null;
-
-function readInlineFirebaseConfig(): FirebaseWebConfig | null {
-  try {
-    if (
-      typeof __FIREBASE_WEB_CONFIG__ !== 'undefined' &&
-      __FIREBASE_WEB_CONFIG__ &&
-      __FIREBASE_WEB_CONFIG__.apiKey &&
-      __FIREBASE_WEB_CONFIG__.authDomain &&
-      __FIREBASE_WEB_CONFIG__.projectId
-    ) {
-      return __FIREBASE_WEB_CONFIG__;
-    }
-  } catch {
-    // Ignore when __FIREBASE_WEB_CONFIG__ is not defined
-  }
-
-  const env = import.meta.env as Record<string, string | undefined>;
-  if (
-    env.VITE_FIREBASE_API_KEY &&
-    env.VITE_FIREBASE_AUTH_DOMAIN &&
-    env.VITE_FIREBASE_PROJECT_ID
-  ) {
-    return {
-      apiKey: env.VITE_FIREBASE_API_KEY,
-      authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
-      projectId: env.VITE_FIREBASE_PROJECT_ID,
-      appId: env.VITE_FIREBASE_APP_ID || '',
-      storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || '',
-      messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-    };
-  }
-
-  return null;
-}
-
-function getSyncFirebaseAuth(): Auth | null {
-  if (cachedAuth) return cachedAuth;
-  const inlineCfg = readInlineFirebaseConfig();
-  if (!inlineCfg) return null;
-  const app = getApps().length > 0 ? getApp() : initializeApp(inlineCfg);
-  cachedAuth = getAuth(app);
-  return cachedAuth;
-}
-
-// Eagerly initialize Firebase Auth on module load so signInWithPopup runs
-// synchronously inside the user's click/tap gesture without popup blocking.
-try {
-  getSyncFirebaseAuth();
-} catch {
-  // Will retry cleanly via getFirebaseAuthInstance()
-}
-
-async function getFirebaseAuthInstance(): Promise<Auth> {
-  const syncAuth = getSyncFirebaseAuth();
-  if (syncAuth) return syncAuth;
-  if (authInstancePromise) return authInstancePromise;
-
-  authInstancePromise = (async () => {
-    try {
-      const res = await fetch('/api/auth-config', { cache: 'no-store' });
-      const contentType = res.headers.get('content-type') ?? '';
-      if (!contentType.includes('application/json')) {
-        throw new Error(
-          'Konfigurasi login Google belum tersedia di hosting ini. Jika dijalankan di luar server utama, tambahkan variabel VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, dan VITE_FIREBASE_PROJECT_ID.',
-        );
-      }
-      const data = (await res.json()) as {
-        ok?: boolean;
-        config?: FirebaseWebConfig;
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !data.config) {
-        throw new Error(
-          data.error ||
-            'Konfigurasi masuk Google belum tersedia di environment server.',
-        );
-      }
-      const app = getApps().length > 0 ? getApp() : initializeApp(data.config);
-      cachedAuth = getAuth(app);
-      return cachedAuth;
-    } catch (err) {
-      // Never poison the cached promise on failure so the user can retry cleanly
-      authInstancePromise = null;
-      throw err;
-    }
-  })();
-
-  return authInstancePromise;
-}
 
 function formatFirebaseAuthError(error: unknown): string {
   const code =
@@ -165,6 +62,7 @@ function formatFirebaseAuthError(error: unknown): string {
 export function initDriveAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void,
+  onFirebaseUserChange?: (user: User | null) => void,
 ): () => void {
   let active = true;
   let unsubscribeAuth: (() => void) | null = null;
@@ -172,6 +70,7 @@ export function initDriveAuth(
   const attachListener = (auth: Auth) => {
     if (!active) return;
     unsubscribeAuth = onAuthStateChanged(auth, (user: User | null) => {
+      onFirebaseUserChange?.(user);
       if (user) {
         if (cachedAccessToken) {
           onAuthSuccess?.(user, cachedAccessToken);
@@ -196,6 +95,7 @@ export function initDriveAuth(
       .then((auth) => attachListener(auth))
       .catch(() => {
         if (active) {
+          onFirebaseUserChange?.(null);
           onAuthFailure?.();
         }
       });

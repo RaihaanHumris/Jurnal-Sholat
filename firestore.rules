@@ -1,0 +1,273 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    // Master Gate: verify parent user profile exists and belongs to the signed-in user
+    function hasValidUserParent(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.displayName is string &&
+        data.displayName.size() <= 120 &&
+        data.email is string &&
+        data.email.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserFormConfig(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'formUrl',
+          'formTitle',
+          'requiresLogin',
+          'hasFileUpload',
+          'autoSubmitOnUpload',
+          'fields',
+          'prayerWindows',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'formUrl',
+          'formTitle',
+          'requiresLogin',
+          'hasFileUpload',
+          'autoSubmitOnUpload',
+          'fields',
+          'prayerWindows',
+          'lastInspectedAt',
+          'prefillSourceUrl',
+          'fieldsLocked',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.formUrl is string &&
+        data.formUrl.size() <= 2048 &&
+        data.formTitle is string &&
+        data.formTitle.size() <= 200 &&
+        data.requiresLogin is bool &&
+        data.hasFileUpload is bool &&
+        data.autoSubmitOnUpload is bool &&
+        data.fields is list &&
+        data.fields.size() <= 50 &&
+        (data.fields.size() == 0 || data.fields[0] is map) &&
+        data.prayerWindows is list &&
+        data.prayerWindows.size() <= 10 &&
+        (data.prayerWindows.size() == 0 || data.prayerWindows[0] is map) &&
+        (!('lastInspectedAt' in data) || (data.lastInspectedAt is string && data.lastInspectedAt.size() <= 64)) &&
+        (!('prefillSourceUrl' in data) || (data.prefillSourceUrl is string && data.prefillSourceUrl.size() <= 4096)) &&
+        (!('fieldsLocked' in data) || data.fieldsLocked is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrayerHistoryRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'fileName',
+          'date',
+          'time',
+          'prayer',
+          'method',
+          'status',
+          'prefillUrl',
+          'formTitle',
+          'recordedAt',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'fileName',
+          'date',
+          'time',
+          'prayer',
+          'method',
+          'status',
+          'prefillUrl',
+          'driveFileUrl',
+          'formTitle',
+          'recordedAt',
+          'createdAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.fileName is string &&
+        data.fileName.size() <= 255 &&
+        data.date is string &&
+        data.date.size() <= 20 &&
+        data.date.matches('^(\\d{4}-\\d{2}-\\d{2})?$') &&
+        data.time is string &&
+        data.time.size() <= 10 &&
+        data.time.matches('^(\\d{2}:\\d{2})?$') &&
+        data.prayer is string &&
+        data.prayer.size() <= 20 &&
+        data.prayer in ['Subuh', 'Dzuhur', 'Ashar', 'Maghrib', 'Isya'] &&
+        data.method is string &&
+        data.method.size() <= 32 &&
+        data.method in ['auto_submit', 'prefill_link', 'local_log'] &&
+        data.status is string &&
+        data.status.size() <= 32 &&
+        data.status in ['submitted', 'opened_prefill', 'saved_local'] &&
+        data.prefillUrl is string &&
+        data.prefillUrl.size() <= 4096 &&
+        (!('driveFileUrl' in data) || (data.driveFileUrl is string && data.driveFileUrl.size() <= 2048)) &&
+        data.formTitle is string &&
+        data.formTitle.size() <= 200 &&
+        data.recordedAt is string &&
+        data.recordedAt.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (Private PII Isolated) ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) &&
+        isValidId(userId) &&
+        (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+
+      allow delete: if isOwner(userId) &&
+        isValidId(userId) &&
+        existing().ownerId == request.auth.uid;
+
+      // --- Subcollection: /users/{userId}/configs/{configId} ---
+      match /configs/{configId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(configId) &&
+          (resource == null || existing().ownerId == request.auth.uid) &&
+          hasValidUserParent(userId);
+
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(configId) &&
+          isValidUserFormConfig(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidUserParent(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(configId) &&
+          isValidUserFormConfig(incoming(), userId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'formUrl',
+            'formTitle',
+            'requiresLogin',
+            'hasFileUpload',
+            'autoSubmitOnUpload',
+            'fields',
+            'prayerWindows',
+            'lastInspectedAt',
+            'prefillSourceUrl',
+            'fieldsLocked',
+            'updatedAt'
+          ]) &&
+          hasValidUserParent(userId);
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(configId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidUserParent(userId);
+      }
+
+      // --- Subcollection: /users/{userId}/history/{recordId} ---
+      match /history/{recordId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(recordId) &&
+          (resource == null || existing().ownerId == request.auth.uid) &&
+          hasValidUserParent(userId);
+
+        // Pillar 8: Secure List Query without get()/exists() cost explosion
+        allow list: if isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(recordId) &&
+          isValidPrayerHistoryRecord(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          hasValidUserParent(userId);
+
+        // Terminal State Locking: History logs are immutable once recorded
+        allow update: if false;
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(recordId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidUserParent(userId);
+      }
+    }
+  }
+}
