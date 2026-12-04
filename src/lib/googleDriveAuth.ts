@@ -1,11 +1,10 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
+  browserPopupRedirectResolver,
   getAuth,
-  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
-  signInWithRedirect,
   type Auth,
   type User,
 } from 'firebase/auth';
@@ -79,6 +78,14 @@ function getSyncFirebaseAuth(): Auth | null {
   return cachedAuth;
 }
 
+// Eagerly initialize Firebase Auth on module load so signInWithPopup runs
+// synchronously inside the user's click/tap gesture without popup blocking.
+try {
+  getSyncFirebaseAuth();
+} catch {
+  // Will retry cleanly via getFirebaseAuthInstance()
+}
+
 async function getFirebaseAuthInstance(): Promise<Auth> {
   const syncAuth = getSyncFirebaseAuth();
   if (syncAuth) return syncAuth;
@@ -90,7 +97,7 @@ async function getFirebaseAuthInstance(): Promise<Auth> {
       const contentType = res.headers.get('content-type') ?? '';
       if (!contentType.includes('application/json')) {
         throw new Error(
-          'Konfigurasi login Google belum tersedia di hosting ini. Tambahkan variabel VITE_FIREBASE_* atau jalankan lewat server aplikasi.',
+          'Konfigurasi login Google belum tersedia di hosting ini. Jika dijalankan di luar server utama, tambahkan variabel VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, dan VITE_FIREBASE_PROJECT_ID.',
         );
       }
       const data = (await res.json()) as {
@@ -122,27 +129,36 @@ function formatFirebaseAuthError(error: unknown): string {
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code?: unknown }).code ?? '')
       : '';
+  const suffix = code ? ` (${code})` : '';
 
   switch (code) {
     case 'auth/popup-blocked':
-      return 'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini atau buka aplikasi di tab browser penuh (bukan pratinjau).';
+      return `Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini atau ketuk "Buka di Tab Baru" di bawah lalu login lagi.${suffix}`;
     case 'auth/popup-closed-by-user':
-      return 'Jendela login Google ditutup sebelum selesai. Silakan ketuk "Sign in with Google" lagi untuk melanjutkan.';
+      return `Jendela login Google tertutup sebelum proses selesai. Jika Anda membuka aplikasi di dalam pratinjau/WebView, ketuk "Buka di Tab Baru" lalu coba login lagi.${suffix}`;
     case 'auth/cancelled-popup-request':
-      return 'Permintaan login sebelumnya dibatalkan. Silakan ketuk "Sign in with Google" sekali lagi.';
+      return `Permintaan login sebelumnya dibatalkan. Silakan ketuk "Sign in with Google" sekali lagi.${suffix}`;
     case 'auth/unauthorized-domain': {
       const host =
         typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
-      return `Domain "${host}" belum terdaftar di Firebase Console → Authentication → Settings → Authorized domains.`;
+      return `Domain "${host}" belum diizinkan untuk login Google. Daftarkan domain ini di Firebase Console → Authentication → Settings → Authorized domains.${suffix}`;
     }
+    case 'auth/operation-not-allowed':
+      return `Provider Google Sign-In belum aktif di Firebase Console → Authentication → Sign-in method.${suffix}`;
+    case 'auth/internal-error':
+      return `Browser memblokir jendela/cookie pihak ketiga saat login Google. Ketuk "Buka di Tab Baru" atau gunakan Chrome/Safari biasa (bukan mode penyamaran).${suffix}`;
     case 'auth/network-request-failed':
-      return 'Koneksi internet terputus saat login Google. Periksa jaringan Anda lalu coba lagi.';
+      return `Koneksi internet terputus saat login Google. Periksa jaringan Anda lalu coba lagi.${suffix}`;
     case 'auth/operation-not-supported-in-this-environment':
-      return 'Browser atau mode tampilan ini tidak mendukung popup login. Coba buka aplikasi langsung di Chrome/Safari.';
-    default:
-      return error instanceof Error
-        ? error.message
-        : 'Gagal masuk dengan Google Drive. Silakan coba lagi.';
+    case 'auth/web-storage-unsupported':
+      return `Mode browser ini tidak mendukung login Google (cookie/penyimpanan dibatasi). Buka aplikasi langsung di browser Chrome/Safari biasa.${suffix}`;
+    default: {
+      const base =
+        error instanceof Error
+          ? error.message
+          : 'Gagal masuk dengan Google Drive. Silakan coba lagi.';
+      return code && !base.includes(code) ? `${base}${suffix}` : base;
+    }
   }
 }
 
@@ -153,48 +169,37 @@ export function initDriveAuth(
   let active = true;
   let unsubscribeAuth: (() => void) | null = null;
 
-  void getFirebaseAuthInstance()
-    .then(async (auth) => {
-      if (!active) return;
-
-      // Handle returning redirect sign-in (used on mobile / standalone PWA when popup is blocked)
-      try {
-        const redirectResult = await getRedirectResult(auth);
-        if (active && redirectResult) {
-          const credential =
-            GoogleAuthProvider.credentialFromResult(redirectResult);
-          if (credential?.accessToken) {
-            cachedAccessToken = credential.accessToken;
-            cachedFolderId = null;
-            onAuthSuccess?.(redirectResult.user, cachedAccessToken);
-          }
-        }
-      } catch {
-        // Ignore stale redirect state
-      }
-
-      if (!active) return;
-      unsubscribeAuth = onAuthStateChanged(auth, (user: User | null) => {
-        if (user) {
-          if (cachedAccessToken) {
-            onAuthSuccess?.(user, cachedAccessToken);
-          } else if (!isSigningIn) {
-            cachedAccessToken = null;
-            cachedFolderId = null;
-            onAuthFailure?.();
-          }
-        } else {
+  const attachListener = (auth: Auth) => {
+    if (!active) return;
+    unsubscribeAuth = onAuthStateChanged(auth, (user: User | null) => {
+      if (user) {
+        if (cachedAccessToken) {
+          onAuthSuccess?.(user, cachedAccessToken);
+        } else if (!isSigningIn) {
           cachedAccessToken = null;
           cachedFolderId = null;
           onAuthFailure?.();
         }
-      });
-    })
-    .catch(() => {
-      if (active) {
+      } else {
+        cachedAccessToken = null;
+        cachedFolderId = null;
         onAuthFailure?.();
       }
     });
+  };
+
+  const syncAuth = getSyncFirebaseAuth();
+  if (syncAuth) {
+    attachListener(syncAuth);
+  } else {
+    void getFirebaseAuthInstance()
+      .then((auth) => attachListener(auth))
+      .catch(() => {
+        if (active) {
+          onAuthFailure?.();
+        }
+      });
+  }
 
   return () => {
     active = false;
@@ -206,38 +211,30 @@ export async function signInWithGoogleDrive(): Promise<{
   user: User;
   accessToken: string;
 }> {
-  // Prefer synchronous cachedAuth so signInWithPopup executes directly inside the user tap/click gesture
-  const auth = getSyncFirebaseAuth() ?? (await getFirebaseAuthInstance());
+  // Always use synchronous cachedAuth when available so signInWithPopup executes
+  // directly inside the click/tap gesture (preventing browser popup blockers).
+  let auth = getSyncFirebaseAuth();
+  if (!auth) {
+    auth = await getFirebaseAuthInstance();
+  }
+
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(
+      auth,
+      provider,
+      browserPopupRedirectResolver,
+    );
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error(
-        'Gagal mendapatkan izin akses Google Drive. Silakan coba masuk kembali.',
+        'Izin akses Google Drive belum diberikan. Silakan login ulang dan pastikan izin Google Drive dicentang.',
       );
     }
     cachedAccessToken = credential.accessToken;
     cachedFolderId = null;
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (err: unknown) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code ?? '')
-        : '';
-    const isTopLevelWindow =
-      typeof window !== 'undefined' && window.self === window.top;
-
-    // On mobile browsers / standalone PWA (top-level window), fall back to redirect flow if popup is blocked
-    if (
-      isTopLevelWindow &&
-      (code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment')
-    ) {
-      await signInWithRedirect(auth, provider);
-      throw new Error('Mengalihkan ke halaman masuk Google...');
-    }
-
     throw new Error(formatFirebaseAuthError(err));
   } finally {
     isSigningIn = false;

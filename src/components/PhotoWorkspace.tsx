@@ -374,8 +374,17 @@ export function PhotoWorkspace({
               : 'Masuk dengan Google agar setiap foto yang Anda unggah otomatis masuk ke Drive dan link-nya ikut terisi ke Google Form.'}
           </p>
           {driveAuthError && (
-            <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium leading-relaxed text-red-800">
-              {driveAuthError}
+            <div className="mt-2 space-y-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium leading-relaxed text-red-800">
+              <p>{driveAuthError}</p>
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '/'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-800 hover:bg-red-100/60"
+              >
+                <ExternalLink className="h-3 w-3" />
+                Buka di Tab Baru untuk Login
+              </a>
             </div>
           )}
         </div>
@@ -838,10 +847,16 @@ export function PhotoWorkspace({
                   ) : (
                     <button
                       type="button"
+                      disabled={isDriveLoggingIn}
                       onClick={() => void onDriveSignIn()}
-                      className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-800 disabled:opacity-60"
                     >
-                      Masuk Google untuk unggah
+                      {isDriveLoggingIn && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      {isDriveLoggingIn
+                        ? 'Membuka login Google...'
+                        : 'Masuk Google untuk unggah'}
                     </button>
                   )}
                 </div>
@@ -855,6 +870,20 @@ export function PhotoWorkspace({
                   <p className="mt-1.5 text-xs text-red-700">
                     {activeItem.driveError}
                   </p>
+                )}
+                {!driveConnected && driveAuthError && (
+                  <div className="mt-2 space-y-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-800">
+                    <p>{driveAuthError}</p>
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '/'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 hover:text-red-950"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      Buka di Tab Baru untuk Login
+                    </a>
+                  </div>
                 )}
               </div>
 
