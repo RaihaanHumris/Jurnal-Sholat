@@ -46,7 +46,7 @@ async function readExifDateTime(
 async function prepareImageBase64(
   file: File,
 ): Promise<{ base64: string; mimeType: string }> {
-  const maxDimension = 1600;
+  const maxDimension = 2048;
 
   // Compress large raster images via canvas to keep timestamps sharp while staying fast
   if (
@@ -78,7 +78,7 @@ async function prepareImageBase64(
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
         const base64 = dataUrl.split(',')[1] ?? '';
         if (base64) {
           return { base64, mimeType: 'image/jpeg' };
@@ -118,8 +118,6 @@ export async function analyzePrayerPhoto(
     body: JSON.stringify({
       imageBase64: imagePayload.base64,
       mimeType: imagePayload.mimeType,
-      exifDate: exifInfo?.date ?? '',
-      exifTime: exifInfo?.time ?? '',
     }),
   });
 
@@ -171,5 +169,39 @@ export async function analyzePrayerPhoto(
     notes:
       data.notes ||
       'Stempel tanggal/jam tidak terdeteksi di foto maupun EXIF. Silakan isi manual di kolom kanan.',
+  };
+}
+
+export async function analyzeFormScreenshot(file: File): Promise<{
+  formTitle: string;
+  hasFileUpload: boolean;
+  fields: import('../types/app.ts').FormFieldMapping[];
+}> {
+  const imagePayload = await prepareImageBase64(file);
+  const response = await fetch('/api/form/analyze-screenshot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageBase64: imagePayload.base64,
+      mimeType: imagePayload.mimeType,
+    }),
+  });
+
+  const data = (await response.json()) as {
+    ok?: boolean;
+    formTitle?: string;
+    hasFileUpload?: boolean;
+    fields?: import('../types/app.ts').FormFieldMapping[];
+    error?: string;
+  };
+
+  if (!response.ok || !data.ok) {
+    throw new Error(data.error || 'Gagal membaca kolom dari screenshot form.');
+  }
+
+  return {
+    formTitle: data.formTitle || 'Google Form Sholat',
+    hasFileUpload: Boolean(data.hasFileUpload),
+    fields: Array.isArray(data.fields) ? data.fields : [],
   };
 }

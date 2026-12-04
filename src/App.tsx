@@ -3,10 +3,8 @@ import {
   Camera,
   Clock,
   History,
-  Menu,
   Settings2,
   Upload,
-  X,
 } from 'lucide-react';
 import type { FormConfig, HistoryRecord, PhotoQueueItem } from './types/app.ts';
 import { buildSubmissionPayload } from './lib/googleForm.ts';
@@ -30,13 +28,12 @@ type NavTab = 'upload' | 'config' | 'history';
 
 const TAB_TITLES: Record<NavTab, string> = {
   upload: 'Input Foto',
-  config: 'Konfigurasi Form',
-  history: 'Riwayat Input',
+  config: 'Atur Form',
+  history: 'Riwayat',
 };
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('upload');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [config, setConfig] = useState<FormConfig>(() => loadFormConfig());
   const [history, setHistory] = useState<HistoryRecord[]>(() => loadHistory());
@@ -46,6 +43,7 @@ export default function App() {
   // Keep raw File references by item id so user can click "Pindai Ulang"
   const filesMapRef = useRef<Map<string, File>>(new Map());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const configRef = useRef<FormConfig>(config);
   const queueRef = useRef<PhotoQueueItem[]>(queue);
 
@@ -97,7 +95,7 @@ export default function App() {
           status: 'error',
           prefillUrl,
           errorMessage:
-            'Belum ada kolom Google Form (entry.ID) yang dipetakan. Atur di menu Konfigurasi Form.',
+            'Belum ada kolom Google Form (entry.ID) yang dipetakan. Atur dulu di tab Atur Form.',
         });
         return;
       }
@@ -160,7 +158,7 @@ export default function App() {
             prefillUrl,
             errorMessage:
               data.message ||
-              'Google Form ini mewajibkan login Google. Klik "Buka Form Terisi" agar semua kolom langsung terisi di akun Google Anda.',
+              'Google Form ini mewajibkan login Google. Ketuk "Buka Form Terisi" agar semua kolom langsung terisi di akun Google Anda.',
           });
           return;
         }
@@ -188,7 +186,11 @@ export default function App() {
   );
 
   const runAnalysisForItem = useCallback(
-    async (itemId: string, file: File) => {
+    async (
+      itemId: string,
+      file: File,
+      options?: { initialSnapshot?: PhotoQueueItem; allowAutoInput?: boolean },
+    ) => {
       updateItem(itemId, { status: 'analyzing', errorMessage: undefined });
 
       try {
@@ -209,22 +211,49 @@ export default function App() {
           confidence: result.confidence,
           notes: detected.matchedExactWindow
             ? result.notes
-            : `${result.notes} Jam ${time} berada di luar rentang sholat standar; silakan verifikasi pilihan waktu sholat.`,
+            : `${result.notes} Jam ${time} di luar rentang standar; silakan cek pilihan waktu sholat.`,
           errorMessage: undefined,
         };
 
         updateItem(itemId, nextPatch);
 
-        // If auto-submit is enabled and timestamp was actually detected, submit automatically
-        const hasMapped = currentConfig.fields.some((f) => f.role !== 'ignore');
-        if (
+        const shouldAutoInput =
+          (options?.allowAutoInput ?? true) &&
           currentConfig.autoSubmitOnUpload &&
-          hasMapped &&
-          result.source !== 'none'
-        ) {
-          const existing = queueRef.current.find((q) => q.id === itemId);
-          if (existing) {
-            await submitItemWithSnapshot({ ...existing, ...nextPatch });
+          result.source !== 'none';
+
+        if (shouldAutoInput) {
+          const baseItem =
+            queueRef.current.find((q) => q.id === itemId) ??
+            options?.initialSnapshot;
+          if (baseItem) {
+            const mergedItem: PhotoQueueItem = { ...baseItem, ...nextPatch };
+            const hasMapped =
+              Boolean(currentConfig.formUrl.trim()) &&
+              currentConfig.fields.some((f) => f.role !== 'ignore');
+
+            if (hasMapped) {
+              await submitItemWithSnapshot(mergedItem);
+            } else {
+              const savedAt = new Date().toISOString();
+              updateItem(itemId, {
+                status: 'submitted',
+                submittedAt: savedAt,
+                errorMessage: undefined,
+              });
+              appendHistory({
+                id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                fileName: mergedItem.fileName,
+                date: mergedItem.date,
+                time: mergedItem.time,
+                prayer: mergedItem.prayer,
+                method: 'local_log',
+                status: 'saved_local',
+                prefillUrl: '',
+                formTitle: currentConfig.formTitle || 'Catatan Sholat',
+                createdAt: savedAt,
+              });
+            }
           }
         }
       } catch (err) {
@@ -238,7 +267,7 @@ export default function App() {
         });
       }
     },
-    [submitItemWithSnapshot, updateItem],
+    [appendHistory, submitItemWithSnapshot, updateItem],
   );
 
   const handleFilesAdded = useCallback(
@@ -280,11 +309,13 @@ export default function App() {
       setSelectedId(created[0].id);
       setActiveTab('upload');
 
-      // Analyze uploaded photos
       for (const item of created) {
         const file = filesMapRef.current.get(item.id);
         if (file) {
-          void runAnalysisForItem(item.id, file);
+          void runAnalysisForItem(item.id, file, {
+            initialSnapshot: item,
+            allowAutoInput: true,
+          });
         }
       }
     },
@@ -295,7 +326,7 @@ export default function App() {
     (id: string) => {
       const file = filesMapRef.current.get(id);
       if (file) {
-        void runAnalysisForItem(id, file);
+        void runAnalysisForItem(id, file, { allowAutoInput: false });
       }
     },
     [runAnalysisForItem],
@@ -319,6 +350,37 @@ export default function App() {
     filesMapRef.current.clear();
     setQueue([]);
     setSelectedId(null);
+  }, []);
+
+  const handleClearSubmitted = useCallback(() => {
+    setQueue((prev) => {
+      const remaining: PhotoQueueItem[] = [];
+      for (const item of prev) {
+        if (item.status === 'submitted') {
+          URL.revokeObjectURL(item.previewUrl);
+          filesMapRef.current.delete(item.id);
+        } else {
+          remaining.push(item);
+        }
+      }
+      setSelectedId((cur) => {
+        if (cur && remaining.some((r) => r.id === cur)) return cur;
+        return remaining[0]?.id ?? null;
+      });
+      return remaining;
+    });
+  }, []);
+
+  const handleDeleteHistoryRecord = useCallback((id: string) => {
+    setHistory((prev) => prev.filter((rec) => rec.id !== id));
+  }, []);
+
+  const handleClearFormSubmittedHistory = useCallback(() => {
+    setHistory((prev) =>
+      prev.filter(
+        (rec) => rec.method !== 'auto_submit' && rec.method !== 'prefill_link',
+      ),
+    );
   }, []);
 
   const handleSubmitItem = useCallback(
@@ -357,6 +419,32 @@ export default function App() {
     [appendHistory],
   );
 
+  const handleSaveLocalItem = useCallback(
+    (id: string) => {
+      const item = queueRef.current.find((q) => q.id === id);
+      if (!item) return;
+      const savedAt = new Date().toISOString();
+      updateItem(id, {
+        status: 'submitted',
+        submittedAt: savedAt,
+        errorMessage: undefined,
+      });
+      appendHistory({
+        id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        fileName: item.fileName,
+        date: item.date,
+        time: item.time,
+        prayer: item.prayer,
+        method: 'local_log',
+        status: 'saved_local',
+        prefillUrl: '',
+        formTitle: configRef.current.formTitle || 'Catatan Sholat',
+        createdAt: savedAt,
+      });
+    },
+    [appendHistory, updateItem],
+  );
+
   const mappedFieldCount = config.fields.filter(
     (f) => f.role !== 'ignore',
   ).length;
@@ -364,113 +452,36 @@ export default function App() {
   const navItems: Array<{
     id: NavTab;
     label: string;
+    mobileLabel: string;
     icon: React.ComponentType<{ className?: string }>;
     count?: number;
   }> = [
-    { id: 'upload', label: 'Input Foto', icon: Camera, count: queue.length || undefined },
+    {
+      id: 'upload',
+      label: 'Input Foto',
+      mobileLabel: 'Foto',
+      icon: Camera,
+      count: queue.length || undefined,
+    },
     {
       id: 'config',
-      label: 'Konfigurasi Form',
+      label: 'Atur Form',
+      mobileLabel: 'Atur Form',
       icon: Settings2,
       count: mappedFieldCount || undefined,
     },
     {
       id: 'history',
       label: 'Riwayat Input',
+      mobileLabel: 'Riwayat',
       icon: History,
       count: history.length || undefined,
     },
   ];
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col justify-between bg-white">
-      <div>
-        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
-          <span className="font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
-            CatatSholat
-          </span>
-          <button
-            type="button"
-            aria-label="Tutup menu"
-            onClick={() => setMobileMenuOpen(false)}
-            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <nav className="space-y-1 p-3" aria-label="Navigasi utama">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(item.id);
-                  setMobileMenuOpen(false);
-                }}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-emerald-50 text-emerald-800 font-semibold'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon
-                    className={`h-4 w-4 shrink-0 ${
-                      active ? 'text-emerald-700' : 'text-slate-400'
-                    }`}
-                  />
-                  {item.label}
-                </span>
-                {item.count !== undefined && (
-                  <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    {item.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Active Prayer Schedule Quick Reference */}
-        <div className="mx-3 mt-4 border-t border-slate-200 pt-4 px-2">
-          <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-            <Clock className="h-3.5 w-3.5 text-slate-400" />
-            Rentang Waktu Sholat
-          </div>
-          <dl className="space-y-1.5">
-            {config.prayerWindows.map((win) => (
-              <div
-                key={win.name}
-                className="flex items-center justify-between text-xs"
-              >
-                <dt className="text-slate-600">{win.name}</dt>
-                <dd className="font-mono text-[11px] text-slate-500 tabular-nums">
-                  {win.start}–{win.end}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      </div>
-
-      <div className="border-t border-slate-200 p-4 text-xs text-slate-500">
-        <p className="font-medium text-slate-700 truncate">{config.formTitle}</p>
-        <p className="mt-0.5 tabular-nums">
-          {mappedFieldCount > 0
-            ? `${mappedFieldCount} kolom terhubung`
-            : 'Belum ada kolom terhubung'}
-        </p>
-      </div>
-    </div>
-  );
-
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
-      {/* Hidden Global File Input */}
+      {/* Hidden Global Gallery File Input */}
       <input
         ref={fileInputRef}
         type="file"
@@ -485,52 +496,116 @@ export default function App() {
         }}
       />
 
-      {/* Mobile Sidebar Overlay */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-slate-900/40"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <aside className="relative z-50 w-64 max-w-[80vw] border-r border-slate-200 bg-white">
-            {sidebarContent}
-          </aside>
-        </div>
-      )}
+      {/* Hidden Direct Phone Camera Input */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            handleFilesAdded(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
 
       <div className="flex min-h-screen">
         {/* Desktop Fixed Sidebar */}
         <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:block">
-          <div className="sticky top-0 h-screen overflow-y-auto">
-            {sidebarContent}
+          <div className="sticky top-0 flex h-screen flex-col justify-between overflow-y-auto">
+            <div>
+              <div className="flex h-16 items-center border-b border-slate-200 px-5">
+                <span className="font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
+                  CatatSholat
+                </span>
+              </div>
+
+              <nav className="space-y-1 p-3" aria-label="Navigasi utama">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      className={`flex w-full min-h-[44px] items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-emerald-50 text-emerald-800 font-semibold'
+                          : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            active ? 'text-emerald-700' : 'text-slate-400'
+                          }`}
+                        />
+                        {item.label}
+                      </span>
+                      {item.count !== undefined && (
+                        <span className="font-mono text-xs text-slate-400 tabular-nums">
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="mx-3 mt-4 border-t border-slate-200 px-2 pt-4">
+                <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                  <Clock className="h-3.5 w-3.5 text-slate-400" />
+                  Rentang Waktu Sholat
+                </div>
+                <dl className="space-y-1.5">
+                  {config.prayerWindows.map((win) => (
+                    <div
+                      key={win.name}
+                      className="flex items-center justify-between text-xs"
+                    >
+                      <dt className="text-slate-600">{win.name}</dt>
+                      <dd className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {win.start}–{win.end}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            </div>
+
+            <div className="border-t border-slate-200 p-4 text-xs text-slate-500">
+              <p className="truncate font-medium text-slate-700">
+                {config.formTitle}
+              </p>
+              <p className="mt-0.5 tabular-nums">
+                {mappedFieldCount > 0
+                  ? `${mappedFieldCount} kolom terhubung`
+                  : 'Belum ada kolom terhubung'}
+              </p>
+            </div>
           </div>
         </aside>
 
         {/* Right Workspace Column */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Top Header Bar */}
-          <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 lg:px-8">
-            <div className="flex items-center gap-3 min-w-0">
-              <button
-                type="button"
-                aria-label="Buka menu navigasi"
-                onClick={() => setMobileMenuOpen(true)}
-                className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
-              >
-                <Menu className="h-4 w-4" />
-              </button>
-              <div className="flex items-center gap-2 text-sm min-w-0">
-                <span className="font-display font-bold text-slate-900 lg:hidden whitespace-nowrap">
-                  CatatSholat
-                </span>
-                <span className="hidden text-slate-400 lg:inline">CatatSholat</span>
-                <span className="text-slate-300" aria-hidden="true">
-                  /
-                </span>
-                <span className="truncate font-semibold text-slate-900">
-                  {TAB_TITLES[activeTab]}
-                </span>
-              </div>
+          {/* Compact Sticky Top Bar (48px mobile / 64px desktop to stay well under 15% mobile sticky cap) */}
+          <header className="sticky top-0 z-20 flex h-12 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-md sm:px-6 lg:h-16 lg:px-8">
+            <div className="flex min-w-0 items-center gap-2 text-sm">
+              <span className="font-display font-bold tracking-tight text-slate-900 whitespace-nowrap lg:hidden">
+                CatatSholat
+              </span>
+              <span className="hidden text-slate-400 lg:inline">
+                CatatSholat
+              </span>
+              <span className="text-slate-300" aria-hidden="true">
+                /
+              </span>
+              <span className="truncate font-semibold text-slate-900">
+                {TAB_TITLES[activeTab]}
+              </span>
             </div>
 
             <button
@@ -539,15 +614,15 @@ export default function App() {
                 setActiveTab('upload');
                 fileInputRef.current?.click();
               }}
-              className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.98] lg:min-h-[40px] lg:px-4"
             >
               <Upload className="h-3.5 w-3.5" />
               Unggah Foto
             </button>
           </header>
 
-          {/* Main Content Viewport */}
-          <main className="mx-auto w-full max-w-[1160px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {/* Main Content Viewport (with bottom padding on mobile for fixed thumb tab bar) */}
+          <main className="mx-auto w-full max-w-[1160px] flex-1 px-4 py-4 pb-24 sm:px-6 sm:py-6 lg:px-8 lg:pb-8">
             {activeTab === 'upload' && (
               <PhotoWorkspace
                 config={config}
@@ -559,14 +634,17 @@ export default function App() {
                 onReanalyzeItem={handleReanalyzeItem}
                 onRemoveItem={handleRemoveItem}
                 onClearQueue={handleClearQueue}
+                onClearSubmitted={handleClearSubmitted}
                 onSubmitItem={handleSubmitItem}
                 onSubmitAllReady={handleSubmitAllReady}
+                onSaveLocalItem={handleSaveLocalItem}
                 onRecordPrefillOpen={handleRecordPrefillOpen}
                 onToggleAutoSubmit={(enabled) =>
                   setConfig((prev) => ({ ...prev, autoSubmitOnUpload: enabled }))
                 }
                 onGoToConfig={() => setActiveTab('config')}
                 fileInputRef={fileInputRef}
+                cameraInputRef={cameraInputRef}
               />
             )}
 
@@ -581,6 +659,8 @@ export default function App() {
             {activeTab === 'history' && (
               <HistoryView
                 records={history}
+                onDeleteRecord={handleDeleteHistoryRecord}
+                onClearFormSubmitted={handleClearFormSubmittedHistory}
                 onClearHistory={() => setHistory([])}
                 onGoToUpload={() => setActiveTab('upload')}
               />
@@ -588,6 +668,35 @@ export default function App() {
           </main>
         </div>
       </div>
+
+      {/* Mobile Fixed Bottom Thumb Navigation Bar (56px height) */}
+      <nav
+        aria-label="Navigasi bawah"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md pb-safe lg:hidden"
+      >
+        <div className="grid h-14 grid-cols-3">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 transition-colors ${
+                  active ? 'text-emerald-700' : 'text-slate-500'
+                }`}
+              >
+                <Icon className="h-5 w-5" />
+                <span className="text-[11px] font-semibold tracking-tight whitespace-nowrap">
+                  {item.mobileLabel}
+                  {item.count !== undefined ? ` (${item.count})` : ''}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }

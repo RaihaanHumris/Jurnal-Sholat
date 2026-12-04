@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  ClipboardPaste,
   Code2,
+  Copy,
   ExternalLink,
   Link2,
   Loader2,
@@ -20,7 +23,6 @@ import type {
   TimeOutputFormat,
 } from '../types/app.ts';
 import {
-  DEFAULT_FORM_URL,
   normalizeGoogleFormUrl,
   parseGoogleFormHtml,
   parsePrefilledGoogleFormUrl,
@@ -33,7 +35,8 @@ interface FormConfigViewProps {
   onGoToUpload: () => void;
 }
 
-type ImportMode = 'html' | 'prefill' | 'manual';
+type ImportMode = 'prefill' | 'html' | 'manual';
+type ConfigSection = 'form' | 'fields' | 'schedule';
 
 const ROLE_LABELS: Record<FieldRole, string> = {
   date: 'Tanggal dari foto',
@@ -61,19 +64,45 @@ export function FormConfigView({
   onChangeConfig,
   onGoToUpload,
 }: FormConfigViewProps) {
-  const [urlInput, setUrlInput] = useState(config.formUrl || DEFAULT_FORM_URL);
+  const [urlInput, setUrlInput] = useState(config.formUrl || '');
   const [isInspecting, setIsInspecting] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     tone: 'success' | 'warning' | 'error';
     text: string;
   } | null>(null);
 
-  const [importMode, setImportMode] = useState<ImportMode>('html');
+  // Mobile-friendly segmented sub-section switcher so HP users aren't overwhelmed by one giant page
+  const [activeSection, setActiveSection] = useState<ConfigSection>('form');
+  const [importMode, setImportMode] = useState<ImportMode>('prefill');
   const [htmlInput, setHtmlInput] = useState('');
   const [prefillInput, setPrefillInput] = useState('');
+  const [copiedViewSource, setCopiedViewSource] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
 
-  const normalizedViewUrl =
-    normalizeGoogleFormUrl(urlInput).viewformUrl ?? DEFAULT_FORM_URL;
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
+    };
+  }, []);
+
+  const commitConfig = (next: FormConfig) => {
+    onChangeConfig(next);
+    setSavedNotice(true);
+    if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = window.setTimeout(() => setSavedNotice(false), 1800);
+  };
+
+  const normalizedUrlResult = normalizeGoogleFormUrl(urlInput);
+  const normalizedViewUrl = normalizedUrlResult.valid
+    ? (normalizedUrlResult.viewformUrl ?? '')
+    : '';
+  const viewSourceCommand = normalizedViewUrl
+    ? `view-source:${normalizedViewUrl}`
+    : '';
+  const activeFieldCount = config.fields.filter(
+    (f) => f.role !== 'ignore',
+  ).length;
 
   const handleInspectUrl = async () => {
     setIsInspecting(true);
@@ -106,7 +135,7 @@ export function FormConfigView({
       }
 
       if (data.requiresLogin) {
-        onChangeConfig({
+        commitConfig({
           ...config,
           formUrl: data.viewformUrl || normalizedViewUrl,
           requiresLogin: true,
@@ -116,12 +145,12 @@ export function FormConfigView({
           tone: 'warning',
           text:
             data.message ||
-            'Form ini mewajibkan login Google. Gunakan tab "Kode Sumber (Ctrl+U)" atau "Link Pre-Fill" di bawah untuk mendeteksi semua kolomnya.',
+            'Form ini mewajibkan login Google. Gunakan tab Link Pre-Fill atau Kode Sumber HP di bawah untuk menghubungkan kolomnya.',
         });
         return;
       }
 
-      onChangeConfig({
+      commitConfig({
         ...config,
         formUrl: data.viewformUrl || normalizedViewUrl,
         formTitle: data.formTitle || config.formTitle,
@@ -150,9 +179,10 @@ export function FormConfigView({
     }
   };
 
-  const handleExtractFromHtml = () => {
+  const handleExtractFromHtml = (sourceText?: string) => {
     setStatusBanner(null);
-    const parsed = parseGoogleFormHtml(htmlInput, config.prayerWindows);
+    const raw = (sourceText ?? htmlInput).trim();
+    const parsed = parseGoogleFormHtml(raw, config.prayerWindows);
     if (!parsed.ok) {
       setStatusBanner({
         tone: 'error',
@@ -161,7 +191,7 @@ export function FormConfigView({
       return;
     }
 
-    onChangeConfig({
+    commitConfig({
       ...config,
       formUrl: normalizedViewUrl,
       formTitle: parsed.formTitle,
@@ -173,13 +203,15 @@ export function FormConfigView({
     setHtmlInput('');
     setStatusBanner({
       tone: 'success',
-      text: `Berhasil membaca ${parsed.fields.length} kolom dari "${parsed.formTitle}". Periksa hasil pemetaan di tabel bawah.`,
+      text: `Berhasil membaca ${parsed.fields.length} kolom dari "${parsed.formTitle}".`,
     });
+    setActiveSection('fields');
   };
 
-  const handleExtractFromPrefill = () => {
+  const handleExtractFromPrefill = (sourceUrl?: string) => {
     setStatusBanner(null);
-    const parsed = parsePrefilledGoogleFormUrl(prefillInput, config.prayerWindows);
+    const raw = (sourceUrl ?? prefillInput).trim();
+    const parsed = parsePrefilledGoogleFormUrl(raw, config.prayerWindows);
     if (!parsed.ok) {
       setStatusBanner({
         tone: 'error',
@@ -190,7 +222,7 @@ export function FormConfigView({
 
     const nextUrl = parsed.viewformUrl || normalizedViewUrl;
     setUrlInput(nextUrl);
-    onChangeConfig({
+    commitConfig({
       ...config,
       formUrl: nextUrl,
       fields: parsed.fields,
@@ -200,8 +232,69 @@ export function FormConfigView({
     setPrefillInput('');
     setStatusBanner({
       tone: 'success',
-      text: `Berhasil mengekstrak ${parsed.fields.length} kolom entry dari link Pre-Fill.`,
+      text: `Berhasil mengekstrak ${parsed.fields.length} kolom dari link Pre-Fill.`,
     });
+    setActiveSection('fields');
+  };
+
+  const handlePasteClipboardToPrefill = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) return;
+      setPrefillInput(text.trim());
+      if (text.includes('entry.')) {
+        handleExtractFromPrefill(text.trim());
+      }
+    } catch {
+      setStatusBanner({
+        tone: 'warning',
+        text: 'Izin tempel otomatis ditolak browser. Tekan lama kotak di bawah lalu pilih Tempel.',
+      });
+    }
+  };
+
+  const handlePasteClipboardToHtml = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) return;
+      setHtmlInput(text);
+      if (text.includes('FB_PUBLIC_LOAD_DATA_')) {
+        handleExtractFromHtml(text);
+      }
+    } catch {
+      setStatusBanner({
+        tone: 'warning',
+        text: 'Izin tempel otomatis ditolak browser. Tekan lama kotak di bawah lalu pilih Tempel.',
+      });
+    }
+  };
+
+  const handlePasteFormUrl = async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) return;
+      setUrlInput(text);
+      const norm = normalizeGoogleFormUrl(text);
+      if (norm.valid && norm.viewformUrl) {
+        commitConfig({ ...config, formUrl: norm.viewformUrl });
+      }
+    } catch {
+      setStatusBanner({
+        tone: 'warning',
+        text: 'Izin tempel otomatis ditolak browser. Tekan lama kotak URL lalu pilih Tempel.',
+      });
+    }
+  };
+
+  const handleCopyViewSourceUrl = async () => {
+    if (!viewSourceCommand) return;
+    try {
+      await navigator.clipboard.writeText(viewSourceCommand);
+      setCopiedViewSource(true);
+      window.setTimeout(() => setCopiedViewSource(false), 2000);
+    } catch {
+      // Ignore if clipboard blocked
+    }
   };
 
   const handleAddManualField = () => {
@@ -217,25 +310,71 @@ export function FormConfigView({
       timeFormat: 'HH:MM',
       staticValue: '',
     };
-    onChangeConfig({
+    commitConfig({
       ...config,
       formUrl: normalizedViewUrl,
       fields: [...config.fields, nextField],
     });
+    setActiveSection('fields');
+  };
+
+  const handleCreateStandardPreset = () => {
+    const base = Date.now();
+    const preset: FormFieldMapping[] = [
+      {
+        id: `preset_date_${base}`,
+        entryId: 'entry.',
+        label: 'Tanggal Sholat',
+        fieldType: 'date',
+        role: 'date',
+        required: true,
+        options: [],
+        dateFormat: 'google_date',
+      },
+      {
+        id: `preset_time_${base + 1}`,
+        entryId: 'entry.',
+        label: 'Jam Sholat',
+        fieldType: 'time',
+        role: 'time',
+        required: true,
+        options: [],
+        timeFormat: 'google_time',
+      },
+      {
+        id: `preset_prayer_${base + 2}`,
+        entryId: 'entry.',
+        label: 'Waktu Sholat',
+        fieldType: 'radio',
+        role: 'prayer',
+        required: true,
+        options: ['Subuh', 'Dzuhur', 'Ashar', 'Maghrib', 'Isya'],
+      },
+    ];
+    commitConfig({
+      ...config,
+      formUrl: normalizedViewUrl,
+      fields: preset,
+    });
+    setStatusBanner({
+      tone: 'success',
+      text: '3 kolom standar berhasil dibuat. Tinggal lengkapi angka entry.ID masing-masing.',
+    });
+    setActiveSection('fields');
   };
 
   const handleUpdateField = (
     fieldId: string,
     patch: Partial<FormFieldMapping>,
   ) => {
-    onChangeConfig({
+    commitConfig({
       ...config,
       fields: config.fields.map((f) => (f.id === fieldId ? { ...f, ...patch } : f)),
     });
   };
 
   const handleRemoveField = (fieldId: string) => {
-    onChangeConfig({
+    commitConfig({
       ...config,
       fields: config.fields.filter((f) => f.id !== fieldId),
     });
@@ -248,534 +387,860 @@ export function FormConfigView({
     const next = config.prayerWindows.map((w, idx) =>
       idx === index ? { ...w, ...patch } : w,
     );
-    onChangeConfig({ ...config, prayerWindows: next });
+    commitConfig({ ...config, prayerWindows: next });
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Header Summary */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">
-            Konfigurasi Google Form & Jadwal Sholat
-          </h1>
-          <p className="mt-0.5 text-sm text-slate-500">
-            Hubungkan kolom Google Form tujuan dan sesuaikan rentang jam waktu sholat.
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:rounded-xl sm:p-5">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
+              Atur Google Form & Jadwal
+            </h1>
+            {savedNotice && (
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                <Check className="h-3.5 w-3.5" />
+                Tersimpan
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-500">
+            Pengaturan tersimpan otomatis di HP/browser ini.
           </p>
         </div>
+
         {config.fields.length > 0 && (
           <button
             type="button"
             onClick={onGoToUpload}
-            className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+            className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.98] sm:min-h-[40px] sm:w-auto sm:rounded-lg"
           >
             Lanjut ke Input Foto
           </button>
         )}
       </div>
 
-      {/* Section 1: Form URL & Detection */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-5">
-        <div className="space-y-1">
-          <h2 className="text-base font-bold text-slate-900">
-            01. Tautan Google Form Tujuan
-          </h2>
-          <p className="text-xs text-slate-500">
-            Masukkan tautan Google Form Anda lalu klik Periksa Form untuk mendeteksi apakah form bersifat publik atau memerlukan login Google.
-          </p>
+      {/* Quick 3-Section Switcher (Keeps HP screen focused & super easy to navigate) */}
+      <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1">
+        <button
+          type="button"
+          onClick={() => setActiveSection('form')}
+          className={`min-h-[44px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[40px] ${
+            activeSection === 'form'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          1. Link Form
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('fields')}
+          className={`min-h-[44px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[40px] ${
+            activeSection === 'fields'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          2. Kolom ({activeFieldCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('schedule')}
+          className={`min-h-[44px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[40px] ${
+            activeSection === 'schedule'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          3. Jadwal Sholat
+        </button>
+      </div>
+
+      {statusBanner && (
+        <div
+          className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs leading-relaxed ${
+            statusBanner.tone === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : statusBanner.tone === 'warning'
+                ? 'border-amber-200 bg-amber-50 text-amber-950'
+                : 'border-red-200 bg-red-50 text-red-900'
+          }`}
+        >
+          {statusBanner.tone === 'success' ? (
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+          ) : (
+            <AlertCircle
+              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                statusBanner.tone === 'warning'
+                  ? 'text-amber-700'
+                  : 'text-red-700'
+              }`}
+            />
+          )}
+          <p>{statusBanner.text}</p>
         </div>
+      )}
 
-        <div className="flex flex-col gap-2.5 sm:flex-row">
-          <input
-            type="url"
-            value={urlInput}
-            onChange={(e) => {
-              setUrlInput(e.target.value);
-              const norm = normalizeGoogleFormUrl(e.target.value);
-              if (norm.valid && norm.viewformUrl) {
-                onChangeConfig({ ...config, formUrl: norm.viewformUrl });
-              }
-            }}
-            placeholder="https://docs.google.com/forms/d/e/.../viewform"
-            className="flex-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
-          />
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={isInspecting}
-              onClick={handleInspectUrl}
-              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
-            >
-              {isInspecting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Search className="h-3.5 w-3.5" />
-              )}
-              Periksa Form
-            </button>
-            <a
-              href={normalizedViewUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              Buka Form
-            </a>
+      {/* SECTION 1: Link Form & Importer */}
+      {activeSection === 'form' && (
+        <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-4 sm:rounded-xl sm:p-5">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900">
+              Tautan Google Form Tujuan (Opsional)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Tempel link Google Form yang ingin dihubungkan lalu ketuk{' '}
+              <span className="font-semibold text-slate-700">Periksa Form</span>. Jika belum punya link, Anda tetap bisa mencatat langsung dari foto.
+            </p>
           </div>
-        </div>
 
-        {statusBanner && (
-          <div
-            className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-3 text-xs ${
-              statusBanner.tone === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                : statusBanner.tone === 'warning'
-                  ? 'border-amber-200 bg-amber-50 text-amber-950'
-                  : 'border-red-200 bg-red-50 text-red-900'
-            }`}
-          >
-            {statusBanner.tone === 'success' ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-            ) : (
-              <AlertCircle
-                className={`mt-0.5 h-4 w-4 shrink-0 ${
-                  statusBanner.tone === 'warning'
-                    ? 'text-amber-700'
-                    : 'text-red-700'
-                }`}
-              />
-            )}
-            <p className="leading-relaxed">{statusBanner.text}</p>
-          </div>
-        )}
-
-        {/* Importer Tabs for Login-Protected Forms */}
-        <div className="border-t border-slate-200 pt-5 space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Hubungkan Kolom Form (Untuk Form yang Mewajibkan Login Google)
-              </h3>
-              <p className="text-xs text-slate-500">
-                Pilih salah satu metode tercepat di bawah agar aplikasi tahu ID setiap kolom di Google Form Anda.
-              </p>
-            </div>
-            <div className="inline-flex items-center gap-1 self-start rounded-lg bg-slate-100 p-1">
+          <div className="space-y-2.5 sm:flex sm:gap-2.5 sm:space-y-0">
+            <input
+              type="url"
+              value={urlInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setUrlInput(val);
+                if (!val.trim()) {
+                  commitConfig({ ...config, formUrl: '' });
+                  return;
+                }
+                const norm = normalizeGoogleFormUrl(val);
+                if (norm.valid && norm.viewformUrl) {
+                  commitConfig({ ...config, formUrl: norm.viewformUrl });
+                }
+              }}
+              placeholder="Tempel link Google Form baru di sini..."
+              className="min-h-[44px] w-full flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15 sm:rounded-lg sm:text-xs"
+            />
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0">
               <button
                 type="button"
-                onClick={() => setImportMode('html')}
-                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  importMode === 'html'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                disabled={isInspecting || !urlInput.trim()}
+                onClick={handleInspectUrl}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 sm:rounded-lg"
               >
-                <Code2 className="h-3.5 w-3.5" />
-                Kode Sumber (Ctrl+U)
+                {isInspecting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Search className="h-4 w-4" />
+                )}
+                Periksa Form
               </button>
+              {normalizedViewUrl ? (
+                <a
+                  href={normalizedViewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:rounded-lg"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  Buka Form
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handlePasteFormUrl}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:rounded-lg"
+                >
+                  <ClipboardPaste className="h-4 w-4" />
+                  Tempel Link
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile-Friendly Importer for Login-Protected Forms */}
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-slate-900">
+                Hubungkan Kolom Form (Jika Form Wajib Login Google)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Pilih cara paling praktis di HP Anda untuk mengambil ID kolom Google Form.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => setImportMode('prefill')}
-                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors ${
                   importMode === 'prefill'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Link2 className="h-3.5 w-3.5" />
+                <Link2 className="h-3.5 w-3.5 shrink-0" />
                 Link Pre-Fill
               </button>
               <button
                 type="button"
+                onClick={() => setImportMode('html')}
+                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors ${
+                  importMode === 'html'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5 shrink-0" />
+                Kode HP/PC
+              </button>
+              <button
+                type="button"
                 onClick={() => setImportMode('manual')}
-                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors ${
                   importMode === 'manual'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5 shrink-0" />
                 Manual
               </button>
             </div>
-          </div>
 
-          {importMode === 'html' && (
-            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-              <ol className="list-decimal space-y-1 pl-4 text-xs text-slate-700">
-                <li>
-                  Klik{' '}
-                  <a
-                    href={normalizedViewUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-emerald-700 underline underline-offset-2"
-                  >
-                    Buka Form di tab baru
-                  </a>{' '}
-                  dan pastikan Anda sudah login akun Google sehingga semua pertanyaan muncul.
-                </li>
-                <li>
-                  Di halaman Google Form tersebut, tekan{' '}
-                  <span className="font-mono font-semibold text-slate-900">
-                    Ctrl + U
-                  </span>{' '}
-                  (atau klik kanan → <em>View Page Source</em>), lalu tekan{' '}
-                  <span className="font-mono font-semibold text-slate-900">
-                    Ctrl + A
-                  </span>{' '}
-                  dan{' '}
-                  <span className="font-mono font-semibold text-slate-900">
-                    Ctrl + C
-                  </span>
-                  .
-                </li>
-                <li>
-                  Tempel hasilnya ke kotak di bawah lalu klik{' '}
+            {importMode === 'prefill' && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <p className="text-xs leading-relaxed text-slate-700">
+                  Paling mudah di HP: jika Anda pemilik form, buka editor Google Form → ketuk titik tiga (⋮) →{' '}
                   <span className="font-semibold text-slate-900">
-                    Ekstrak Kolom Otomatis
+                    Dapatkan link yang sudah diisi sebelumnya
                   </span>
-                  . Pemrosesan berjalan 100% di browser Anda.
-                </li>
-              </ol>
+                  , isi contoh tanggal, jam, dan waktu sholat, lalu salin link-nya dan tempel di sini.
+                </p>
 
-              <textarea
-                rows={4}
-                value={htmlInput}
-                onChange={(e) => setHtmlInput(e.target.value)}
-                placeholder="Tempel kode sumber HTML halaman Google Form di sini (Ctrl+V)..."
-                className="w-full rounded-lg border border-slate-300 bg-white p-3 font-mono text-xs text-slate-800 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
-              />
+                <input
+                  type="url"
+                  value={prefillInput}
+                  onChange={(e) => setPrefillInput(e.target.value)}
+                  placeholder="Tempel link Pre-Fill (...viewform?usp=pp_url&entry...)"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-800 focus:border-emerald-700 focus:outline-none sm:rounded-lg sm:text-xs"
+                />
 
-              <div className="flex justify-end">
+                <div className="grid grid-cols-1 gap-2 sm:flex sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={handlePasteClipboardToPrefill}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 sm:rounded-lg"
+                  >
+                    <ClipboardPaste className="h-4 w-4" />
+                    Tempel dari Clipboard
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!prefillInput.trim()}
+                    onClick={() => handleExtractFromPrefill()}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 sm:rounded-lg"
+                  >
+                    Impor Kolom Otomatis
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {importMode === 'html' && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-slate-700">
+                  <li>
+                    Bisa lewat Chrome HP maupun laptop: ketuk tombol{' '}
+                    <span className="font-semibold text-slate-900">
+                      Salin Alamat view-source
+                    </span>{' '}
+                    di bawah.
+                  </li>
+                  <li>
+                    Buka tab baru di Chrome HP (pastikan sudah login Google), tempel di kolom alamat atas lalu buka (atau tekan{' '}
+                    <span className="font-mono font-semibold text-slate-900">
+                      Ctrl+U
+                    </span>{' '}
+                    di laptop).
+                  </li>
+                  <li>
+                    Pilih semua teks lalu Salin, kemudian kembali ke sini dan ketuk{' '}
+                    <span className="font-semibold text-slate-900">
+                      Tempel & Ekstrak
+                    </span>
+                    .
+                  </li>
+                </ol>
+
                 <button
                   type="button"
-                  disabled={!htmlInput.trim()}
-                  onClick={handleExtractFromHtml}
-                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={!viewSourceCommand}
+                  onClick={handleCopyViewSourceUrl}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-emerald-700/30 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-50 sm:w-auto sm:rounded-lg"
                 >
-                  Ekstrak Kolom Otomatis
+                  {copiedViewSource ? (
+                    <>
+                      <Check className="h-4 w-4" />
+                      Alamat view-source tersalin
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-4 w-4" />
+                      {viewSourceCommand
+                        ? 'Salin Alamat view-source untuk Chrome HP'
+                        : 'Isi link Google Form dulu di atas'}
+                    </>
+                  )}
                 </button>
+
+                <textarea
+                  rows={3}
+                  value={htmlInput}
+                  onChange={(e) => setHtmlInput(e.target.value)}
+                  placeholder="Tempel kode sumber halaman Google Form di sini..."
+                  className="w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-sm text-slate-800 focus:border-emerald-700 focus:outline-none sm:rounded-lg sm:text-xs"
+                />
+
+                <div className="grid grid-cols-1 gap-2 sm:flex sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={handlePasteClipboardToHtml}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 sm:rounded-lg"
+                  >
+                    <ClipboardPaste className="h-4 w-4" />
+                    Tempel & Ekstrak
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!htmlInput.trim()}
+                    onClick={() => handleExtractFromHtml()}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 sm:rounded-lg"
+                  >
+                    Ekstrak Kolom
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {importMode === 'prefill' && (
-            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-              <p className="text-xs text-slate-700">
-                Jika Anda pemilik form, buka editor Google Form → menu titik tiga (⋮) →{' '}
-                <span className="font-semibold text-slate-900">
-                  Dapatkan link yang sudah diisi sebelumnya
-                </span>
-                , isi contoh tanggal, jam, dan waktu sholat, lalu tempel link hasilnya di bawah.
+            {importMode === 'manual' && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <p className="text-xs leading-relaxed text-slate-700">
+                  Buat langsung 3 kolom standar (Tanggal, Jam, Waktu Sholat) atau tambah kolom satu per satu di tab{' '}
+                  <span className="font-semibold text-slate-900">2. Kolom</span>.
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:flex">
+                  <button
+                    type="button"
+                    onClick={handleCreateStandardPreset}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 sm:rounded-lg"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Buat 3 Kolom Standar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddManualField}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 sm:rounded-lg"
+                  >
+                    Tambah 1 Kolom
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* SECTION 2: Field Mapping (Mobile Cards + Desktop Table) */}
+      {activeSection === 'fields' && (
+        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white sm:rounded-xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-5">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Pemetaan Kolom Google Form ({config.fields.length})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Cocokkan setiap <span className="font-mono">entry.ID</span> dengan data hasil foto.
               </p>
-
-              <input
-                type="url"
-                value={prefillInput}
-                onChange={(e) => setPrefillInput(e.target.value)}
-                placeholder="https://docs.google.com/forms/d/e/.../viewform?usp=pp_url&entry.123456=2026-12-03&entry.789012=Dzuhur"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-800 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
-              />
-
-              <div className="flex justify-end">
+            </div>
+            <div className="flex items-center gap-2">
+              {config.fields.length === 0 && (
                 <button
                   type="button"
-                  disabled={!prefillInput.trim()}
-                  onClick={handleExtractFromPrefill}
-                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={handleCreateStandardPreset}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
                 >
-                  Impor dari Link Pre-Fill
+                  <Plus className="h-3.5 w-3.5" />
+                  3 Kolom Standar
                 </button>
-              </div>
-            </div>
-          )}
-
-          {importMode === 'manual' && (
-            <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-xs text-slate-700">
-                Tambahkan kolom <span className="font-mono">entry.XXXX</span> satu per satu di tabel pemetaan di bawah ini.
-              </p>
+              )}
               <button
                 type="button"
                 onClick={handleAddManualField}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Tambah Kolom Manual
+                Tambah Kolom
               </button>
             </div>
-          )}
-        </div>
-      </section>
-
-      {/* Section 2: Field Mapping Table */}
-      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">
-              02. Pemetaan Kolom Google Form ({config.fields.length})
-            </h2>
-            <p className="text-xs text-slate-500">
-              Tentukan data mana dari foto yang masuk ke masing-masing{' '}
-              <span className="font-mono">entry.ID</span>.
-            </p>
           </div>
-          <button
-            type="button"
-            onClick={handleAddManualField}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Tambah Kolom
-          </button>
-        </div>
 
-        {config.fields.length === 0 ? (
-          <div className="px-5 py-10 text-center space-y-2">
-            <p className="text-sm font-semibold text-slate-900">
-              Belum ada kolom Google Form yang dipetakan
-            </p>
-            <p className="mx-auto max-w-md text-xs text-slate-500">
-              Klik <span className="font-medium text-slate-700">Periksa Form</span>, tempel Kode Sumber (Ctrl+U), atau masukkan Link Pre-Fill di atas agar semua{' '}
-              <span className="font-mono">entry.ID</span> terisi otomatis.
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
-                  <th className="px-4 py-2.5">Entry ID</th>
-                  <th className="px-4 py-2.5">Nama Pertanyaan</th>
-                  <th className="px-4 py-2.5">Peran Data</th>
-                  <th className="px-4 py-2.5">Format / Nilai Tetap</th>
-                  <th className="px-4 py-2.5 text-right">Hapus</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {config.fields.map((field) => (
-                  <tr key={field.id} className="align-top">
-                    <td className="px-4 py-3">
-                      <input
-                        type="text"
-                        value={field.entryId}
-                        onChange={(e) =>
-                          handleUpdateField(field.id, {
-                            entryId: e.target.value.trim(),
-                          })
-                        }
-                        placeholder="entry.123456789"
-                        className="w-36 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
-                      />
-                      <p className="mt-1 text-[11px] text-slate-400">
-                        {FIELD_TYPE_LABELS[field.fieldType]}
-                      </p>
-                    </td>
-
-                    <td className="px-4 py-3">
-                      <input
-                        type="text"
-                        value={field.label}
-                        onChange={(e) =>
-                          handleUpdateField(field.id, { label: e.target.value })
-                        }
-                        className="w-full min-w-[160px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
-                      />
-                      {field.options.length > 0 && (
-                        <p className="mt-1 text-[11px] text-slate-500">
-                          Opsi: {field.options.join(' · ')}
-                        </p>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3">
-                      <select
-                        value={field.role}
-                        onChange={(e) =>
-                          handleUpdateField(field.id, {
-                            role: e.target.value as FieldRole,
-                          })
-                        }
-                        className="w-48 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
-                      >
-                        {(Object.keys(ROLE_LABELS) as FieldRole[]).map((role) => (
-                          <option key={role} value={role}>
-                            {ROLE_LABELS[role]}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-
-                    <td className="px-4 py-3">
-                      {field.role === 'date' && (
-                        <select
-                          value={field.dateFormat ?? 'google_date'}
-                          onChange={(e) =>
-                            handleUpdateField(field.id, {
-                              dateFormat: e.target.value as DateOutputFormat,
-                            })
-                          }
-                          className="w-44 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
-                        >
-                          <option value="google_date">Kolom Tanggal Google</option>
-                          <option value="YYYY-MM-DD">Teks: 2026-12-03</option>
-                          <option value="DD/MM/YYYY">Teks: 03/12/2026</option>
-                          <option value="DD-MM-YYYY">Teks: 03-12-2026</option>
-                          <option value="DD MMMM YYYY">Teks: 3 Desember 2026</option>
-                        </select>
-                      )}
-
-                      {field.role === 'time' && (
-                        <select
-                          value={field.timeFormat ?? 'google_time'}
-                          onChange={(e) =>
-                            handleUpdateField(field.id, {
-                              timeFormat: e.target.value as TimeOutputFormat,
-                            })
-                          }
-                          className="w-44 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
-                        >
-                          <option value="google_time">Kolom Waktu Google</option>
-                          <option value="HH:MM">Teks: 12:15</option>
-                          <option value="HH.MM">Teks: 12.15</option>
-                          <option value="HH:MM WIB">Teks: 12:15 WIB</option>
-                        </select>
-                      )}
-
-                      {field.role === 'datetime' && (
-                        <span className="text-xs text-slate-500">
-                          Format: DD/MM/YYYY HH:MM
-                        </span>
-                      )}
-
-                      {field.role === 'prayer' && (
-                        <span className="text-xs text-slate-500">
-                          Mengikuti ejaan di Bagian 03
-                        </span>
-                      )}
-
-                      {field.role === 'static' && (
-                        <input
-                          type="text"
-                          value={field.staticValue ?? ''}
-                          placeholder="Nilai tetap (mis. Nama Anda)"
-                          onChange={(e) =>
-                            handleUpdateField(field.id, {
-                              staticValue: e.target.value,
-                            })
-                          }
-                          className="w-48 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
-                        />
-                      )}
-
-                      {field.role === 'ignore' && (
-                        <span className="text-xs text-slate-400">Tidak dikirim</span>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3 text-right">
+          {config.fields.length === 0 ? (
+            <div className="space-y-3 px-5 py-10 text-center">
+              <p className="text-sm font-semibold text-slate-900">
+                Belum ada kolom yang dipetakan
+              </p>
+              <p className="mx-auto max-w-sm text-xs text-slate-500">
+                Impor kolom lewat tab <span className="font-semibold">1. Link Form</span> atau ketuk tombol <span className="font-semibold">3 Kolom Standar</span> di atas.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Mobile Stacked Field Editors */}
+              <div className="divide-y divide-slate-200 md:hidden">
+                {config.fields.map((field, index) => (
+                  <div key={field.id} className="space-y-3 p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800">
+                        Kolom {index + 1} · {FIELD_TYPE_LABELS[field.fieldType]}
+                      </span>
                       <button
                         type="button"
                         aria-label={`Hapus kolom ${field.label}`}
                         onClick={() => handleRemoveField(field.id)}
-                        className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-red-700 active:bg-red-50"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Hapus
                       </button>
-                    </td>
-                  </tr>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3">
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-slate-600">
+                          Entry ID
+                        </label>
+                        <input
+                          type="text"
+                          value={field.entryId}
+                          onChange={(e) =>
+                            handleUpdateField(field.id, {
+                              entryId: e.target.value.trim(),
+                            })
+                          }
+                          placeholder="entry.123456789"
+                          className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 focus:border-emerald-700 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-slate-600">
+                          Nama Pertanyaan
+                        </label>
+                        <input
+                          type="text"
+                          value={field.label}
+                          onChange={(e) =>
+                            handleUpdateField(field.id, { label: e.target.value })
+                          }
+                          className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 focus:border-emerald-700 focus:outline-none"
+                        />
+                        {field.options.length > 0 && (
+                          <p className="text-xs text-slate-500">
+                            Opsi: {field.options.join(' · ')}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-slate-600">
+                          Isi Otomatis Dari
+                        </label>
+                        <select
+                          value={field.role}
+                          onChange={(e) =>
+                            handleUpdateField(field.id, {
+                              role: e.target.value as FieldRole,
+                            })
+                          }
+                          className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 focus:border-emerald-700 focus:outline-none"
+                        >
+                          {(Object.keys(ROLE_LABELS) as FieldRole[]).map((role) => (
+                            <option key={role} value={role}>
+                              {ROLE_LABELS[role]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {field.role === 'date' && (
+                        <div className="space-y-1">
+                          <label className="block text-xs font-medium text-slate-600">
+                            Format Tanggal
+                          </label>
+                          <select
+                            value={field.dateFormat ?? 'google_date'}
+                            onChange={(e) =>
+                              handleUpdateField(field.id, {
+                                dateFormat: e.target.value as DateOutputFormat,
+                              })
+                            }
+                            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 focus:border-emerald-700 focus:outline-none"
+                          >
+                            <option value="google_date">Kolom Tanggal Google</option>
+                            <option value="YYYY-MM-DD">Teks: 2026-12-03</option>
+                            <option value="DD/MM/YYYY">Teks: 03/12/2026</option>
+                            <option value="DD-MM-YYYY">Teks: 03-12-2026</option>
+                            <option value="DD MMMM YYYY">Teks: 3 Desember 2026</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {field.role === 'time' && (
+                        <div className="space-y-1">
+                          <label className="block text-xs font-medium text-slate-600">
+                            Format Jam
+                          </label>
+                          <select
+                            value={field.timeFormat ?? 'google_time'}
+                            onChange={(e) =>
+                              handleUpdateField(field.id, {
+                                timeFormat: e.target.value as TimeOutputFormat,
+                              })
+                            }
+                            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 focus:border-emerald-700 focus:outline-none"
+                          >
+                            <option value="google_time">Kolom Waktu Google</option>
+                            <option value="HH:MM">Teks: 12:15</option>
+                            <option value="HH.MM">Teks: 12.15</option>
+                            <option value="HH:MM WIB">Teks: 12:15 WIB</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {field.role === 'static' && (
+                        <div className="space-y-1">
+                          <label className="block text-xs font-medium text-slate-600">
+                            Nilai Tetap (Otomatis Diisi Tiap Kirim)
+                          </label>
+                          <input
+                            type="text"
+                            value={field.staticValue ?? ''}
+                            placeholder="Contoh: Nama Lengkap Anda"
+                            onChange={(e) =>
+                              handleUpdateField(field.id, {
+                                staticValue: e.target.value,
+                              })
+                            }
+                            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 focus:border-emerald-700 focus:outline-none"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+              </div>
 
-      {/* Section 3: Prayer Time Windows & Exact Google Form Labels */}
-      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">
-              03. Rentang Jam Waktu Sholat & Ejaan Opsi Form
-            </h2>
-            <p className="text-xs text-slate-500">
-              Aplikasi menentukan waktu sholat dari jam di foto menggunakan rentang di bawah. Pastikan kolom{' '}
-              <span className="font-medium text-slate-700">Label Opsi di Google Form</span>{' '}
-              sama persis dengan teks pilihan ganda pada form Anda (mis. Dzuhur vs Zuhur).
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              onChangeConfig({
-                ...config,
-                prayerWindows: DEFAULT_PRAYER_WINDOWS,
-              })
-            }
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset Default
-          </button>
-        </div>
+              {/* Desktop Table */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
+                      <th className="px-4 py-2.5">Entry ID</th>
+                      <th className="px-4 py-2.5">Nama Pertanyaan</th>
+                      <th className="px-4 py-2.5">Peran Data</th>
+                      <th className="px-4 py-2.5">Format / Nilai Tetap</th>
+                      <th className="px-4 py-2.5 text-right">Hapus</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {config.fields.map((field) => (
+                      <tr key={field.id} className="align-top">
+                        <td className="px-4 py-3">
+                          <input
+                            type="text"
+                            value={field.entryId}
+                            onChange={(e) =>
+                              handleUpdateField(field.id, {
+                                entryId: e.target.value.trim(),
+                              })
+                            }
+                            placeholder="entry.123456789"
+                            className="w-36 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
+                          />
+                          <p className="mt-1 text-[11px] text-slate-400">
+                            {FIELD_TYPE_LABELS[field.fieldType]}
+                          </p>
+                        </td>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
-                <th className="px-5 py-2.5">Waktu Sholat</th>
-                <th className="px-5 py-2.5">Jam Mulai</th>
-                <th className="px-5 py-2.5">Jam Selesai</th>
-                <th className="px-5 py-2.5">Label Opsi di Google Form</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {config.prayerWindows.map((win, idx) => (
-                <tr key={win.name}>
-                  <td className="px-5 py-2.5 text-xs font-semibold text-slate-900">
-                    {win.name}
-                  </td>
-                  <td className="px-5 py-2.5">
+                        <td className="px-4 py-3">
+                          <input
+                            type="text"
+                            value={field.label}
+                            onChange={(e) =>
+                              handleUpdateField(field.id, {
+                                label: e.target.value,
+                              })
+                            }
+                            className="w-full min-w-[160px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
+                          />
+                          {field.options.length > 0 && (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Opsi: {field.options.join(' · ')}
+                            </p>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <select
+                            value={field.role}
+                            onChange={(e) =>
+                              handleUpdateField(field.id, {
+                                role: e.target.value as FieldRole,
+                              })
+                            }
+                            className="w-48 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
+                          >
+                            {(Object.keys(ROLE_LABELS) as FieldRole[]).map(
+                              (role) => (
+                                <option key={role} value={role}>
+                                  {ROLE_LABELS[role]}
+                                </option>
+                              ),
+                            )}
+                          </select>
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {field.role === 'date' && (
+                            <select
+                              value={field.dateFormat ?? 'google_date'}
+                              onChange={(e) =>
+                                handleUpdateField(field.id, {
+                                  dateFormat: e.target.value as DateOutputFormat,
+                                })
+                              }
+                              className="w-44 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
+                            >
+                              <option value="google_date">
+                                Kolom Tanggal Google
+                              </option>
+                              <option value="YYYY-MM-DD">Teks: 2026-12-03</option>
+                              <option value="DD/MM/YYYY">Teks: 03/12/2026</option>
+                              <option value="DD-MM-YYYY">Teks: 03-12-2026</option>
+                              <option value="DD MMMM YYYY">
+                                Teks: 3 Desember 2026
+                              </option>
+                            </select>
+                          )}
+
+                          {field.role === 'time' && (
+                            <select
+                              value={field.timeFormat ?? 'google_time'}
+                              onChange={(e) =>
+                                handleUpdateField(field.id, {
+                                  timeFormat: e.target.value as TimeOutputFormat,
+                                })
+                              }
+                              className="w-44 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
+                            >
+                              <option value="google_time">
+                                Kolom Waktu Google
+                              </option>
+                              <option value="HH:MM">Teks: 12:15</option>
+                              <option value="HH.MM">Teks: 12.15</option>
+                              <option value="HH:MM WIB">Teks: 12:15 WIB</option>
+                            </select>
+                          )}
+
+                          {field.role === 'datetime' && (
+                            <span className="text-xs text-slate-500">
+                              Format: DD/MM/YYYY HH:MM
+                            </span>
+                          )}
+
+                          {field.role === 'prayer' && (
+                            <span className="text-xs text-slate-500">
+                              Mengikuti ejaan di Jadwal Sholat
+                            </span>
+                          )}
+
+                          {field.role === 'static' && (
+                            <input
+                              type="text"
+                              value={field.staticValue ?? ''}
+                              placeholder="Nilai tetap (mis. Nama Anda)"
+                              onChange={(e) =>
+                                handleUpdateField(field.id, {
+                                  staticValue: e.target.value,
+                                })
+                              }
+                              className="w-48 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
+                            />
+                          )}
+
+                          {field.role === 'ignore' && (
+                            <span className="text-xs text-slate-400">
+                              Tidak dikirim
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            aria-label={`Hapus kolom ${field.label}`}
+                            onClick={() => handleRemoveField(field.id)}
+                            className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {/* SECTION 3: Prayer Time Windows (Mobile Cards + Desktop Table) */}
+      {activeSection === 'schedule' && (
+        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white sm:rounded-xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-5">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Rentang Jam Waktu Sholat & Ejaan Opsi
+              </h2>
+              <p className="text-xs text-slate-500">
+                Sesuaikan jam daerah Anda dan samakan ejaan opsi dengan pilihan di Google Form (mis. Dzuhur vs Zuhur).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                commitConfig({
+                  ...config,
+                  prayerWindows: DEFAULT_PRAYER_WINDOWS,
+                })
+              }
+              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset Default
+            </button>
+          </div>
+
+          {/* Mobile Stacked Prayer Editor Cards */}
+          <div className="divide-y divide-slate-200 md:hidden">
+            {config.prayerWindows.map((win, idx) => (
+              <div key={win.name} className="space-y-3 p-4">
+                <p className="text-sm font-bold text-slate-900">{win.name}</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-600">
+                      Jam Mulai
+                    </label>
                     <input
                       type="time"
                       value={win.start}
                       onChange={(e) =>
                         handleUpdatePrayerWindow(idx, { start: e.target.value })
                       }
-                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none"
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none"
                     />
-                  </td>
-                  <td className="px-5 py-2.5">
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-600">
+                      Jam Selesai
+                    </label>
                     <input
                       type="time"
                       value={win.end}
                       onChange={(e) =>
                         handleUpdatePrayerWindow(idx, { end: e.target.value })
                       }
-                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none"
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none"
                     />
-                  </td>
-                  <td className="px-5 py-2.5">
-                    <input
-                      type="text"
-                      value={win.formOptionLabel}
-                      onChange={(e) =>
-                        handleUpdatePrayerWindow(idx, {
-                          formOptionLabel: e.target.value,
-                        })
-                      }
-                      placeholder={win.name}
-                      className="w-full max-w-[220px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
-                    />
-                  </td>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-600">
+                    Label Opsi di Google Form
+                  </label>
+                  <input
+                    type="text"
+                    value={win.formOptionLabel}
+                    onChange={(e) =>
+                      handleUpdatePrayerWindow(idx, {
+                        formOptionLabel: e.target.value,
+                      })
+                    }
+                    placeholder={win.name}
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
+                  <th className="px-5 py-2.5">Waktu Sholat</th>
+                  <th className="px-5 py-2.5">Jam Mulai</th>
+                  <th className="px-5 py-2.5">Jam Selesai</th>
+                  <th className="px-5 py-2.5">Label Opsi di Google Form</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {config.prayerWindows.map((win, idx) => (
+                  <tr key={win.name}>
+                    <td className="px-5 py-2.5 text-xs font-semibold text-slate-900">
+                      {win.name}
+                    </td>
+                    <td className="px-5 py-2.5">
+                      <input
+                        type="time"
+                        value={win.start}
+                        onChange={(e) =>
+                          handleUpdatePrayerWindow(idx, {
+                            start: e.target.value,
+                          })
+                        }
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none"
+                      />
+                    </td>
+                    <td className="px-5 py-2.5">
+                      <input
+                        type="time"
+                        value={win.end}
+                        onChange={(e) =>
+                          handleUpdatePrayerWindow(idx, { end: e.target.value })
+                        }
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none"
+                      />
+                    </td>
+                    <td className="px-5 py-2.5">
+                      <input
+                        type="text"
+                        value={win.formOptionLabel}
+                        onChange={(e) =>
+                          handleUpdatePrayerWindow(idx, {
+                            formOptionLabel: e.target.value,
+                          })
+                        }
+                        placeholder={win.name}
+                        className="w-full max-w-[220px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

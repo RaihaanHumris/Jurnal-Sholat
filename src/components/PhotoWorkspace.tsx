@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeftRight,
+  Camera,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -14,10 +16,12 @@ import {
   Send,
   Settings2,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import type { FormConfig, PhotoQueueItem, PrayerName } from '../types/app.ts';
-import { buildSubmissionPayload } from '../lib/googleForm.ts';
+import {
+  buildSubmissionPayload,
+  normalizeGoogleFormUrl,
+} from '../lib/googleForm.ts';
 import {
   PRAYER_ORDER,
   detectPrayerFromTime,
@@ -33,13 +37,49 @@ interface PhotoWorkspaceProps {
   onUpdateItem: (id: string, patch: Partial<PhotoQueueItem>) => void;
   onReanalyzeItem: (id: string) => void;
   onRemoveItem: (id: string) => void;
+  onClearSubmitted: () => void;
   onClearQueue: () => void;
   onSubmitItem: (id: string) => Promise<void>;
   onSubmitAllReady: () => Promise<void>;
+  onSaveLocalItem: (id: string) => void;
   onRecordPrefillOpen: (item: PhotoQueueItem, prefillUrl: string) => void;
   onToggleAutoSubmit: (enabled: boolean) => void;
   onGoToConfig: () => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
+  cameraInputRef: React.RefObject<HTMLInputElement | null>;
+}
+
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return isoDate;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day + deltaDays));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function swapDayMonth(isoDate: string): string | null {
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month === day || day > 12 || month > 12) return null;
+  const swappedMonth = day;
+  const swappedDay = month;
+  const dt = new Date(Date.UTC(year, swappedMonth - 1, swappedDay));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() + 1 !== swappedMonth ||
+    dt.getUTCDate() !== swappedDay
+  ) {
+    return null;
+  }
+  return `${year}-${String(swappedMonth).padStart(2, '0')}-${String(swappedDay).padStart(2, '0')}`;
 }
 
 function formatBytes(bytes: number): string {
@@ -118,20 +158,22 @@ export function PhotoWorkspace({
   onUpdateItem,
   onReanalyzeItem,
   onRemoveItem,
+  onClearSubmitted,
   onClearQueue,
   onSubmitItem,
   onSubmitAllReady,
+  onSaveLocalItem,
   onRecordPrefillOpen,
   onToggleAutoSubmit,
   onGoToConfig,
   fileInputRef,
+  cameraInputRef,
 }: PhotoWorkspaceProps) {
   const [isDragging, setIsDragging] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isBatchSubmitting, setIsBatchSubmitting] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
-  // Support Ctrl+V image paste anywhere in the workspace
   useEffect(() => {
     const handlePaste = (event: ClipboardEvent) => {
       const items = event.clipboardData?.items;
@@ -157,9 +199,12 @@ export function PhotoWorkspace({
     };
   }, []);
 
+  const normalizedForm = normalizeGoogleFormUrl(config.formUrl);
+  const hasValidFormUrl = Boolean(normalizedForm.valid && normalizedForm.viewformUrl);
   const mappedActiveFields = config.fields.filter((f) => f.role !== 'ignore');
-  const hasMappedFields = mappedActiveFields.length > 0;
+  const hasMappedFields = hasValidFormUrl && mappedActiveFields.length > 0;
   const staticFields = config.fields.filter((f) => f.role === 'static');
+  const directFormUrl = normalizedForm.viewformUrl ?? '';
 
   const selectedIndex = queue.findIndex((q) => q.id === selectedId);
   const activeItem =
@@ -210,14 +255,14 @@ export function PhotoWorkspace({
     });
   };
 
-  const handleCopyPrefill = async (itemId: string, url: string) => {
+  const handleCopyText = async (key: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(url);
-      setCopiedId(itemId);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 2000);
+      copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 2000);
     } catch {
-      // Clipboard blocked in iframe fallback ignored silently
+      // Ignore if clipboard API restricted
     }
   };
 
@@ -231,87 +276,61 @@ export function PhotoWorkspace({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Compact Form Mapping Prompt if user has not imported Entry IDs yet */}
-      {!hasMappedFields && (
-        <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-0.5">
-            <p className="text-sm font-semibold text-amber-950">
-              Kolom Google Form belum dihubungkan
-            </p>
-            <p className="text-sm text-amber-900/80">
-              Foto sudah bisa dibaca tanggal, jam, dan waktu sholatnya sekarang. Hubungkan{' '}
-              <span className="font-mono text-xs">entry.ID</span> Google Form Anda sekali agar data langsung terisi otomatis.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onGoToConfig}
-            className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-amber-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            Hubungkan Form
-          </button>
-        </div>
-      )}
-
-      {/* Workspace Summary & Auto-Submit Control Strip */}
-      <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
+    <div className="space-y-4 sm:space-y-6">
+      {/* Workspace Summary & Auto-Submit Strip */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:rounded-xl sm:p-5">
         <div className="min-w-0 space-y-1">
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">
-            Input Otomatis dari Foto
+          <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
+            Catat Waktu Sholat dari Foto
           </h1>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-            <span className="truncate max-w-[260px] font-medium text-slate-700">
-              {config.formTitle}
+            <span className="max-w-[220px] truncate font-medium text-slate-700 sm:max-w-[280px]">
+              {hasMappedFields ? config.formTitle : 'Mode Catat Langsung'}
             </span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">
-              {mappedActiveFields.length} kolom aktif
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {config.requiresLogin
-                ? 'Mode Pre-Fill (Form Login Google)'
-                : 'Mode Kirim Langsung (Publik)'}
+              {hasMappedFields
+                ? `${mappedActiveFields.length} kolom Google Form aktif`
+                : 'Google Form opsional di tab Atur Form'}
             </span>
             {queue.length > 0 && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="tabular-nums text-emerald-700 font-medium">
-                  {submittedCount}/{queue.length} terkirim
+                <span className="font-medium text-emerald-700 tabular-nums">
+                  {submittedCount}/{queue.length} tersimpan
                 </span>
               </>
             )}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <label className="flex cursor-pointer items-center gap-2.5 select-none">
-            <span className="text-xs font-medium text-slate-700 whitespace-nowrap">
-              Kirim otomatis setelah foto dibaca
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={config.autoSubmitOnUpload}
-              disabled={!hasMappedFields}
-              onClick={() => onToggleAutoSubmit(!config.autoSubmitOnUpload)}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 ${
-                config.autoSubmitOnUpload ? 'bg-emerald-700' : 'bg-slate-200'
+        <label className="flex min-h-[44px] cursor-pointer items-center justify-between gap-3 border-t border-slate-100 pt-3 select-none sm:min-h-0 sm:justify-end sm:border-t-0 sm:pt-0">
+          <span className="text-xs font-medium text-slate-700">
+            {hasMappedFields
+              ? 'Input otomatis ke Google Form saat foto diunggah'
+              : 'Catat otomatis saat foto diunggah'}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={config.autoSubmitOnUpload}
+            onClick={() => onToggleAutoSubmit(!config.autoSubmitOnUpload)}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 sm:h-6 sm:w-11 ${
+              config.autoSubmitOnUpload ? 'bg-emerald-700' : 'bg-slate-200'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform sm:h-4 sm:w-4 ${
+                config.autoSubmitOnUpload
+                  ? 'translate-x-6'
+                  : 'translate-x-1'
               }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  config.autoSubmitOnUpload ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
-          </label>
-        </div>
+            />
+          </button>
+        </label>
       </div>
 
-      {/* Dropzone Area */}
+      {/* Touch-First Upload & Camera Zone */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -319,63 +338,74 @@ export function PhotoWorkspace({
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        onClick={() => fileInputRef.current?.click()}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            fileInputRef.current?.click();
-          }
-        }}
-        className={`group cursor-pointer rounded-xl border border-dashed transition-colors ${
-          queue.length === 0 ? 'px-6 py-12' : 'px-5 py-5'
+        className={`rounded-2xl border border-dashed transition-colors sm:rounded-xl ${
+          queue.length === 0 ? 'p-5 sm:px-6 sm:py-10' : 'p-4 sm:px-5 sm:py-4'
         } ${
           isDragging
             ? 'border-emerald-600 bg-emerald-50/70'
-            : 'border-slate-300 bg-white hover:border-emerald-600/60 hover:bg-slate-50/60'
+            : 'border-slate-300 bg-white'
         }`}
       >
         <div
-          className={`flex ${
+          className={`flex flex-col gap-4 ${
             queue.length === 0
-              ? 'flex-col items-center text-center gap-3'
-              : 'flex-col sm:flex-row sm:items-center sm:justify-between gap-3'
+              ? 'items-center text-center'
+              : 'sm:flex-row sm:items-center sm:justify-between'
           }`}
         >
           <div
-            className={`flex items-center gap-3.5 ${
+            className={`flex items-center gap-3 ${
               queue.length === 0 ? 'flex-col text-center' : 'flex-row'
             }`}
           >
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-emerald-700 transition-colors group-hover:border-emerald-200 group-hover:bg-emerald-50">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-emerald-700">
               <ImagePlus className="h-5 w-5" />
             </div>
             <div>
               <p className="text-sm font-semibold text-slate-900">
                 {queue.length === 0
-                  ? 'Tarik foto ke sini, pilih dari perangkat, atau tempel (Ctrl+V)'
-                  : 'Tambah foto lainnya ke antrean (tarik, klik, atau Ctrl+V)'}
+                  ? 'Ambil foto atau pilih dari galeri HP'
+                  : 'Tambah foto lainnya ke antrean'}
               </p>
               <p className="mt-0.5 text-xs text-slate-500">
-                Mendukung JPG, PNG, WebP, HEIC · Tanggal, jam, dan waktu sholat dibaca otomatis dari stempel foto atau EXIF
+                Tanggal, jam, dan waktu sholat dibaca otomatis dari stempel foto atau EXIF
               </p>
             </div>
           </div>
 
-          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors group-hover:border-emerald-700 group-hover:text-emerald-700">
-            <Upload className="h-3.5 w-3.5" />
-            Pilih Foto
-          </span>
+          <div
+            className={`grid grid-cols-2 gap-2.5 ${
+              queue.length === 0
+                ? 'w-full max-w-sm'
+                : 'w-full sm:w-auto sm:flex sm:shrink-0'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => cameraInputRef.current?.click()}
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.98] sm:min-h-[42px] sm:rounded-lg"
+            >
+              <Camera className="h-4 w-4 shrink-0" />
+              Ambil Kamera
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 active:scale-[0.98] sm:min-h-[42px] sm:rounded-lg"
+            >
+              <ImagePlus className="h-4 w-4 shrink-0" />
+              Pilih Galeri
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Active Photo Inspection & Submission Panel */}
       {activeItem && activePayload && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
+        <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-12 items-stretch">
           {/* Left: Photo Preview */}
-          <div className="flex flex-col rounded-xl border border-slate-200 bg-white lg:col-span-5 overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+          <div className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white sm:rounded-xl lg:col-span-5">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold text-slate-900">
                   {activeItem.fileName}
@@ -384,36 +414,34 @@ export function PhotoWorkspace({
                   {formatBytes(activeItem.fileSize)} · {getSourceLabel(activeItem.source)}
                 </p>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {queue.length > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      aria-label="Foto sebelumnya"
-                      disabled={selectedIndex <= 0}
-                      onClick={() => onSelectId(queue[selectedIndex - 1].id)}
-                      className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-40"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                    </button>
-                    <span className="px-1.5 font-mono text-xs text-slate-500 tabular-nums">
-                      {selectedIndex + 1}/{queue.length}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Foto berikutnya"
-                      disabled={selectedIndex >= queue.length - 1}
-                      onClick={() => onSelectId(queue[selectedIndex + 1].id)}
-                      className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-40"
-                    >
-                      <ChevronRight className="h-4 w-4" />
-                    </button>
-                  </>
-                )}
-              </div>
+              {queue.length > 1 && (
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Foto sebelumnya"
+                    disabled={selectedIndex <= 0}
+                    onClick={() => onSelectId(queue[selectedIndex - 1].id)}
+                    className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-40 sm:h-8 sm:w-8"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <span className="px-1 font-mono text-xs text-slate-500 tabular-nums">
+                    {selectedIndex + 1}/{queue.length}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Foto berikutnya"
+                    disabled={selectedIndex >= queue.length - 1}
+                    onClick={() => onSelectId(queue[selectedIndex + 1].id)}
+                    className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-40 sm:h-8 sm:w-8"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div className="relative flex flex-1 items-center justify-center bg-slate-950/95 min-h-[280px] max-h-[440px] overflow-hidden">
+            <div className="relative flex min-h-[220px] max-h-[340px] flex-1 items-center justify-center overflow-hidden bg-slate-950/95 sm:min-h-[280px] sm:max-h-[440px]">
               <img
                 src={activeItem.previewUrl}
                 alt={`Pratinjau foto ${activeItem.fileName}`}
@@ -430,7 +458,7 @@ export function PhotoWorkspace({
               )}
             </div>
 
-            <div className="border-t border-slate-200 bg-slate-50/70 px-4 py-3 space-y-2">
+            <div className="space-y-1.5 border-t border-slate-200 bg-slate-50/70 px-4 py-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-600">
                   Hasil pembacaan stempel
@@ -439,13 +467,13 @@ export function PhotoWorkspace({
                   type="button"
                   disabled={activeItem.status === 'analyzing'}
                   onClick={() => onReanalyzeItem(activeItem.id)}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-emerald-700 hover:text-emerald-800 disabled:opacity-40"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-40"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   Pindai Ulang
                 </button>
               </div>
-              <p className="font-mono text-xs text-slate-800 break-words">
+              <p className="break-words font-mono text-xs text-slate-800">
                 {activeItem.rawTimestampText || 'Tidak ada teks stempel waktu terdeteksi'}
               </p>
               {activeItem.notes && (
@@ -455,68 +483,153 @@ export function PhotoWorkspace({
           </div>
 
           {/* Right: Structured Form Extraction & Submission */}
-          <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 lg:col-span-7">
+          <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 sm:rounded-xl sm:p-5 lg:col-span-7">
             <div className="space-y-5">
               <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-3.5">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    Data Terdeteksi untuk Google Form
+                    Data Terdeteksi
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Periksa atau sesuaikan bila perlu sebelum dikirim.
+                    Periksa atau sesuaikan sebelum dikirim ke Google Form.
                   </p>
                 </div>
                 <StatusCell item={activeItem} />
               </div>
 
-              {/* Date & Time Inputs */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {/* Date & Time Inputs (16px text on mobile prevents iOS Safari auto-zoom) */}
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="extracted-date"
-                    className="block text-xs font-semibold text-slate-700"
-                  >
-                    Tanggal
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="extracted-date"
+                      className="text-xs font-semibold text-slate-700"
+                    >
+                      Tanggal
+                    </label>
+                    {!hasMappedFields && activeItem.date && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(
+                            'date',
+                            formatDateForOutput(activeItem.date, 'DD/MM/YYYY'),
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700"
+                      >
+                        {copiedKey === 'date' ? (
+                          <>
+                            <Check className="h-3 w-3" /> Tersalin
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" /> Salin
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
                   <input
                     id="extracted-date"
                     type="date"
                     value={activeItem.date}
                     onChange={(e) => handleDateChange(activeItem, e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15 sm:rounded-lg sm:text-sm"
                   />
                   {activeItem.date && (
-                    <p className="text-xs text-slate-500">
-                      {formatDateForOutput(activeItem.date, 'DD MMMM YYYY')}
-                    </p>
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-medium text-slate-600">
+                        {formatDateForOutput(activeItem.date, 'DD MMMM YYYY')}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDateChange(
+                              activeItem,
+                              shiftIsoDate(activeItem.date, -1),
+                            )
+                          }
+                          className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100 active:scale-[0.98] sm:min-h-[30px]"
+                        >
+                          -1 Hari
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDateChange(
+                              activeItem,
+                              shiftIsoDate(activeItem.date, 1),
+                            )
+                          }
+                          className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100 active:scale-[0.98] sm:min-h-[30px]"
+                        >
+                          +1 Hari
+                        </button>
+                        {(() => {
+                          const swapped = swapDayMonth(activeItem.date);
+                          if (!swapped) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleDateChange(activeItem, swapped)}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 active:scale-[0.98] sm:min-h-[30px]"
+                            >
+                              <ArrowLeftRight className="h-3 w-3" />
+                              Tukar Tgl/Bln
+                            </button>
+                          );
+                        })()}
+                      </div>
+                    </div>
                   )}
                 </div>
 
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="extracted-time"
-                    className="block text-xs font-semibold text-slate-700"
-                  >
-                    Jam (Format 24 Jam)
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="extracted-time"
+                      className="text-xs font-semibold text-slate-700"
+                    >
+                      Jam (Format 24 Jam)
+                    </label>
+                    {!hasMappedFields && activeItem.time && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText('time', activeItem.time)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700"
+                      >
+                        {copiedKey === 'time' ? (
+                          <>
+                            <Check className="h-3 w-3" /> Tersalin
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" /> Salin
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
                   <input
                     id="extracted-time"
                     type="time"
                     value={activeItem.time}
                     onChange={(e) => handleTimeChange(activeItem, e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 tabular-nums focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15 sm:rounded-lg sm:text-sm"
                   />
                   <p className="text-xs text-slate-500">
-                    Mengubah jam otomatis memperbarui waktu sholat
+                    Ubah jam untuk memperbarui waktu sholat otomatis
                   </p>
                 </div>
               </div>
 
-              {/* Prayer Time Segmented Selector */}
+              {/* Touch-Friendly Prayer Selector (3 cols on mobile, 5 on sm+) */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="text-xs font-semibold text-slate-700">
-                    Waktu Sholat (Otomatis dari Jam Foto)
+                    Waktu Sholat (Dari Jam Foto)
                   </span>
                   <span className="text-xs text-slate-500">
                     Opsi form:{' '}
@@ -526,7 +639,7 @@ export function PhotoWorkspace({
                     </span>
                   </span>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5 rounded-lg bg-slate-100 p-1">
+                <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1.5 sm:grid-cols-5 sm:rounded-lg sm:p-1">
                   {PRAYER_ORDER.map((prayerName) => {
                     const isSelected = activeItem.prayer === prayerName;
                     return (
@@ -534,7 +647,7 @@ export function PhotoWorkspace({
                         key={prayerName}
                         type="button"
                         onClick={() => handlePrayerSelect(activeItem, prayerName)}
-                        className={`rounded-md px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`min-h-[44px] rounded-lg px-2 py-2 text-xs font-semibold transition-colors whitespace-nowrap active:scale-[0.98] sm:min-h-[38px] sm:rounded-md ${
                           isSelected
                             ? 'bg-emerald-700 text-white shadow-xs'
                             : 'text-slate-700 hover:bg-white hover:text-slate-900'
@@ -571,7 +684,7 @@ export function PhotoWorkspace({
                             },
                           })
                         }
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
+                        className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15 sm:rounded-lg sm:text-sm"
                       />
                     </div>
                   ))}
@@ -584,19 +697,16 @@ export function PhotoWorkspace({
                   <p className="mb-2 text-xs font-semibold text-slate-700">
                     Ringkasan Isian ke Google Form
                   </p>
-                  <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-slate-50/60">
+                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/60 sm:rounded-lg">
                     {activePayload.previewSummary.map((row) => (
                       <div
                         key={row.entryId}
-                        className="flex items-center justify-between gap-4 px-3 py-2 text-xs"
+                        className="flex items-center justify-between gap-4 px-3 py-2.5 text-xs"
                       >
-                        <span className="text-slate-600 truncate">
-                          {row.label}{' '}
-                          <span className="font-mono text-slate-400">
-                            ({row.entryId})
-                          </span>
+                        <span className="truncate text-slate-600">
+                          {row.label}
                         </span>
-                        <span className="font-medium text-slate-900 tabular-nums shrink-0">
+                        <span className="shrink-0 font-medium text-slate-900 tabular-nums">
                           {row.value}
                         </span>
                       </div>
@@ -608,7 +718,7 @@ export function PhotoWorkspace({
               {/* Contextual Feedback Messages */}
               {activeItem.errorMessage && (
                 <div
-                  className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                  className={`rounded-xl border px-3.5 py-3 text-xs leading-relaxed sm:rounded-lg ${
                     activeItem.status === 'needs_login'
                       ? 'border-amber-200 bg-amber-50 text-amber-900'
                       : 'border-red-200 bg-red-50 text-red-800'
@@ -620,85 +730,212 @@ export function PhotoWorkspace({
 
               {config.hasFileUpload && hasMappedFields && (
                 <p className="text-xs text-slate-500">
-                  Catatan: Google Form ini memiliki kolom unggah file. Gunakan{' '}
-                  <span className="font-medium text-slate-800">Buka Form Terisi</span>{' '}
-                  agar tanggal, jam, dan waktu sholat langsung terisi lalu lampirkan foto ini.
+                  Form ini memiliki kolom unggah foto — ketuk{' '}
+                  <span className="font-semibold text-slate-800">
+                    Buka Form Terisi
+                  </span>{' '}
+                  agar tanggal, jam, dan waktu sholat otomatis terisi lalu lampirkan foto ini.
                 </p>
               )}
             </div>
 
-            {/* Primary Actions Footer */}
-            <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-slate-200 pt-4">
+            {/* Primary Touch-Friendly Actions Footer */}
+            <div className="mt-5 flex flex-col gap-2.5 border-t border-slate-200 pt-4 sm:mt-6 sm:flex-row sm:flex-wrap sm:items-center">
               {hasMappedFields ? (
+                <>
+                  {config.requiresLogin || config.hasFileUpload ? (
+                    <>
+                      <a
+                        href={activePayload.prefillUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() =>
+                          onRecordPrefillOpen(activeItem, activePayload.prefillUrl)
+                        }
+                        className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.98] sm:min-h-[42px] sm:w-auto sm:rounded-lg sm:text-xs"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                        Buka Form Terisi
+                      </a>
+
+                      <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+                        <button
+                          type="button"
+                          disabled={
+                            activeItem.status === 'analyzing' ||
+                            activeItem.status === 'submitting' ||
+                            !activeItem.date ||
+                            !activeItem.time
+                          }
+                          onClick={() => onSubmitItem(activeItem.id)}
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 sm:min-h-[42px] sm:rounded-lg"
+                        >
+                          {activeItem.status === 'submitting' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Send className="h-3.5 w-3.5" />
+                          )}
+                          Kirim Langsung
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyText(activeItem.id, activePayload.prefillUrl)
+                          }
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 sm:min-h-[42px] sm:rounded-lg"
+                        >
+                          {copiedKey === activeItem.id ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-700" />
+                              Tersalin
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              Salin Link
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={
+                          activeItem.status === 'analyzing' ||
+                          activeItem.status === 'submitting' ||
+                          !activeItem.date ||
+                          !activeItem.time
+                        }
+                        onClick={() => onSubmitItem(activeItem.id)}
+                        className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[42px] sm:w-auto sm:rounded-lg sm:text-xs"
+                      >
+                        {activeItem.status === 'submitting' ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Send className="h-4 w-4" />
+                        )}
+                        {activeItem.status === 'submitted'
+                          ? 'Kirim Ulang ke Form'
+                          : 'Kirim Otomatis ke Form'}
+                      </button>
+
+                      <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+                        <a
+                          href={activePayload.prefillUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() =>
+                            onRecordPrefillOpen(
+                              activeItem,
+                              activePayload.prefillUrl,
+                            )
+                          }
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-[42px] sm:rounded-lg"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Buka Form
+                        </a>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyText(activeItem.id, activePayload.prefillUrl)
+                          }
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 sm:min-h-[42px] sm:rounded-lg"
+                        >
+                          {copiedKey === activeItem.id ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-700" />
+                              Tersalin
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              Salin Link
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </>
+              ) : (
                 <>
                   <button
                     type="button"
                     disabled={
                       activeItem.status === 'analyzing' ||
-                      activeItem.status === 'submitting' ||
                       !activeItem.date ||
                       !activeItem.time
                     }
-                    onClick={() => onSubmitItem(activeItem.id)}
-                    className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    onClick={() => onSaveLocalItem(activeItem.id)}
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.98] disabled:opacity-50 sm:min-h-[42px] sm:w-auto sm:rounded-lg sm:text-xs"
                   >
-                    {activeItem.status === 'submitting' ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Send className="h-4 w-4" />
-                    )}
+                    <CheckCircle2 className="h-4 w-4" />
                     {activeItem.status === 'submitted'
-                      ? 'Kirim Ulang ke Form'
-                      : 'Kirim Otomatis ke Form'}
+                      ? 'Simpan Ulang ke Riwayat'
+                      : 'Simpan ke Riwayat'}
                   </button>
 
-                  <a
-                    href={activePayload.prefillUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() =>
-                      onRecordPrefillOpen(activeItem, activePayload.prefillUrl)
-                    }
-                    className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors ${
-                      activeItem.status === 'needs_login' ||
-                      config.requiresLogin ||
-                      config.hasFileUpload
-                        ? 'border border-emerald-700 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                        : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <ExternalLink className="h-4 w-4" />
-                    Buka Form Terisi
-                  </a>
+                  <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyText(
+                          'summary',
+                          `${formatDateForOutput(activeItem.date, 'DD/MM/YYYY')} ${activeItem.time} - ${activeItem.prayer}`,
+                        )
+                      }
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-[42px] sm:rounded-lg"
+                    >
+                      {copiedKey === 'summary' ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-700" />
+                          Tersalin
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          Salin Hasil
+                        </>
+                      )}
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleCopyPrefill(activeItem.id, activePayload.prefillUrl)
-                    }
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-                  >
-                    {copiedId === activeItem.id ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-700" />
-                        Tersalin
-                      </>
+                    {directFormUrl ? (
+                      <a
+                        href={directFormUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-[42px] sm:rounded-lg"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Buka Form
+                      </a>
                     ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" />
-                        Salin Link
-                      </>
+                      <button
+                        type="button"
+                        onClick={onGoToConfig}
+                        className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-[42px] sm:rounded-lg"
+                      >
+                        <Settings2 className="h-3.5 w-3.5" />
+                        Atur Form
+                      </button>
                     )}
-                  </button>
+                  </div>
                 </>
-              ) : (
+              )}
+
+              {activeItem.status === 'submitted' && (
                 <button
                   type="button"
-                  onClick={onGoToConfig}
-                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
+                  onClick={() => onRemoveItem(activeItem.id)}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 sm:ml-auto sm:min-h-[42px] sm:w-auto sm:rounded-lg"
                 >
-                  <Settings2 className="h-4 w-4" />
-                  Atur Kolom Google Form Dulu
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Bersihkan dari Antrean
                 </button>
               )}
             </div>
@@ -706,46 +943,124 @@ export function PhotoWorkspace({
         </div>
       )}
 
-      {/* Batch Queue Table */}
+      {/* Batch Queue Section: Mobile Cards + Desktop Table */}
       {queue.length > 0 && (
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white sm:rounded-xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3.5 sm:px-5">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
                 Antrean Foto ({queue.length})
               </h2>
               <p className="text-xs text-slate-500">
-                Klik baris mana saja untuk meninjau atau ubah data sebelum dikirim.
+                Ketuk foto untuk meninjau atau mengubah datanya.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {hasMappedFields && readyCount > 0 && (
                 <button
                   type="button"
                   disabled={isBatchSubmitting}
                   onClick={handleBatchSubmit}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50"
                 >
                   {isBatchSubmitting ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Send className="h-3.5 w-3.5" />
                   )}
-                  Kirim Semua Siap ({readyCount})
+                  Kirim Semua ({readyCount})
+                </button>
+              )}
+              {submittedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearSubmitted}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Bersihkan Terkirim ({submittedCount})
                 </button>
               )}
               <button
                 type="button"
                 onClick={onClearQueue}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-red-700"
+                className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-red-700"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                Bersihkan
+                Hapus Semua
               </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Stacked Tap List */}
+          <div className="divide-y divide-slate-100 md:hidden">
+            {queue.map((item) => {
+              const isCurrent = activeItem?.id === item.id;
+              const payload = buildSubmissionPayload(config, item);
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => onSelectId(item.id)}
+                  className={`flex items-center justify-between gap-3 px-4 py-3 transition-colors ${
+                    isCurrent ? 'bg-emerald-50/60' : 'active:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <img
+                      src={item.previewUrl}
+                      alt={item.fileName}
+                      referrerPolicy="no-referrer"
+                      className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 object-cover"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900">
+                        {item.prayer}
+                        <span className="ml-2 font-mono text-xs font-medium text-slate-600 tabular-nums">
+                          {item.time || '—'}
+                        </span>
+                      </p>
+                      <p className="truncate font-mono text-xs text-slate-500 tabular-nums">
+                        {item.date || '—'} · {item.fileName}
+                      </p>
+                      <div className="mt-0.5">
+                        <StatusCell item={item} />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="flex shrink-0 items-center gap-1"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {hasMappedFields && (
+                      <a
+                        href={payload.prefillUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() =>
+                          onRecordPrefillOpen(item, payload.prefillUrl)
+                        }
+                        className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-emerald-700"
+                      >
+                        Buka
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Hapus ${item.fileName}`}
+                      onClick={() => onRemoveItem(item.id)}
+                      className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 active:bg-red-50 active:text-red-700"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop High-Density Table */}
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">

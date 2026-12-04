@@ -89,8 +89,8 @@ export interface HistoryRecord {
   date: string;
   time: string;
   prayer: PrayerName;
-  method: 'auto_submit' | 'prefill_link';
-  status: 'submitted' | 'opened_prefill';
+  method: 'auto_submit' | 'prefill_link' | 'local_log';
+  status: 'submitted' | 'opened_prefill' | 'saved_local';
   prefillUrl: string;
   formTitle: string;
   createdAt: string;

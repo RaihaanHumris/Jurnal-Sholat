@@ -13,8 +13,7 @@ import {
   formatTimeForOutput,
 } from './prayerTime.ts';
 
-export const DEFAULT_FORM_URL =
-  'https://docs.google.com/forms/d/e/1FAIpQLSefdAuxWBkJlyw6CN1jE0PHzDiXLge92vNKJy3xjHLGSxH4qw/viewform';
+export const DEFAULT_FORM_URL = '';
 
 export const ENTRY_KEY_REGEX =
   /^entry\.\d+(_year|_month|_day|_hour|_minute|_sentinel)?$/;
@@ -484,8 +483,10 @@ export function buildSubmissionPayload(
   }
 
   const normalized = normalizeGoogleFormUrl(config.formUrl);
-  const baseViewform = normalized.viewformUrl ?? DEFAULT_FORM_URL;
-  const prefillUrl = `${baseViewform}?${prefillParams.toString()}`;
+  const prefillUrl =
+    normalized.valid && normalized.viewformUrl
+      ? `${normalized.viewformUrl}?${prefillParams.toString()}`
+      : '';
 
   return { postEntries, prefillUrl, previewSummary };
 }
@@ -493,10 +494,10 @@ export function buildSubmissionPayload(
 export function createDefaultFormConfig(): FormConfig {
   return {
     formUrl: DEFAULT_FORM_URL,
-    formTitle: 'Form Absensi Waktu Sholat',
-    requiresLogin: true,
+    formTitle: 'Catatan Sholat',
+    requiresLogin: false,
     hasFileUpload: false,
-    autoSubmitOnUpload: false,
+    autoSubmitOnUpload: true,
     fields: [],
     prayerWindows: DEFAULT_PRAYER_WINDOWS,
   };
